@@ -3,10 +3,7 @@ obj/
 artifacts/
 .pebble/
 .kind/
-temp_auto_push.bat
 .vs/
 .idea/
 *.user
 TestResults/
-.gitignore
-branch_structure.json
