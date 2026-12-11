@@ -7,4 +7,3 @@ artifacts/
 .idea/
 *.user
 TestResults/
-.gitignore
