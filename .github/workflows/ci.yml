@@ -6,6 +6,16 @@ on:
   pull_request:
 
 jobs:
+  guard:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      # A git worm keeps committing a VS Code folder-open task that runs a JS payload disguised as a font.
+      - name: No editor auto-run tasks or payload folders
+        run: |
+          if git ls-files | grep -E '^(\.vscode|public)/'; then exit 1; fi
+          if git grep -nI folderOpen -- ':!.github'; then exit 1; fi
+
   test:
     strategy:
       fail-fast: false
