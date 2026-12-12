@@ -1,5 +1,19 @@
 # Changelog
 
+## [Unreleased]
+
+For people moving from LettuceEncrypt:
+
+- **HTTP/3.** `listen.UseKestrelAcme()` serves the certificate on an endpoint with HTTP/3 enabled, which Kestrel
+  doesn't allow through the HTTPS defaults.
+- **Domains reload.** `Domains` follows configuration reloads, so a domain is added without a restart. An invalid
+  reload is logged and ignored instead of taking the app down.
+- **Import from LettuceEncrypt.** `ImportLettuceEncryptFrom` (and `LettuceEncryptPfxPassword`) imports its account
+  and its certificate on the first start, so moving over orders nothing. A migration guide is in the README.
+- **Fix:** a renewal of a certificate issued to another account (imported, or after the account key was lost) was
+  refused by the CA as `unauthorized`, which was taken for an account problem and retried forever. The order is
+  now placed again without `replaces`.
+
 ## [0.2.2]
 
 Fixes from a security review. Nothing let an anonymous client obtain a certificate or read keys; these close

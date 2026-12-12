@@ -18,6 +18,7 @@ namespace KestrelAcme.Hosting;
 /// </remarks>
 internal sealed class AcmeRenewalService(
     AcmeCertificateIssuer issuer,
+    AcmeDomains liveDomains,
     IAcmeStore store,
     IAcmeLock renewalLock,
     CertificateSelector selector,
@@ -40,8 +41,9 @@ internal sealed class AcmeRenewalService(
     // Picked once per certificate, so the moment inside the CA's window doesn't move every time we look.
     private double _windowPosition = Random.Shared.NextDouble();
 
-    // An issued certificate the store failed to save; saving is retried on every check.
+    // An issued certificate the store failed to save, and its store key; saving is retried on every check.
     private CertificateBundle? _unsaved;
+    private string? _unsavedKey;
 
     // Taken when an order is due and kept until one succeeds, through retries: other instances must neither order
     // the same certificate nor multiply failed attempts (and the CA's rate limits) while this one backs off.
@@ -63,18 +65,23 @@ internal sealed class AcmeRenewalService(
     }
 
     /// <summary>Runs before any hosted service starts (Kestrel included), so the first handshake gets the stored certificate.</summary>
-    public Task StartingAsync(CancellationToken cancellationToken) => LoadStoredAsync(startup: true, cancellationToken);
+    public Task StartingAsync(CancellationToken cancellationToken)
+    {
+        liveDomains.Changed += RequestCheck;
+        return LoadStoredAsync(startup: true, liveDomains.Current, cancellationToken);
+    }
 
     /// <summary>
     /// Serves the stored certificate if it is newer than the one being served: at startup, and after another
     /// instance renewed. Returns whether it did.
     /// </summary>
-    private async Task<bool> LoadStoredAsync(bool startup, CancellationToken cancellationToken)
+    private async Task<bool> LoadStoredAsync(bool startup, IReadOnlyList<string> domains, CancellationToken cancellationToken)
     {
+        var key = issuer.CertificateKey(domains);
         byte[]? pfx;
         try
         {
-            pfx = await store.ReadAsync(issuer.CertificateKey, cancellationToken).ConfigureAwait(false);
+            pfx = await store.ReadAsync(key, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception e) when (startup && e is not OperationCanceledException)
         {
@@ -83,6 +90,9 @@ internal sealed class AcmeRenewalService(
             Log.StoreUnreadable(logger, e);
             return false;
         }
+
+        if (pfx is null && startup && Options.ImportLettuceEncryptFrom is not null)
+            pfx = await ImportLettuceEncryptAsync(domains, key).ConfigureAwait(false);
 
         if (pfx is null)
         {
@@ -103,12 +113,12 @@ internal sealed class AcmeRenewalService(
         }
 
         var current = selector.Current;
-        var ignored = !certificate.Covers(Options.Domains) ? "it covers other domains"
+        var ignored = !certificate.Covers(domains) ? "it covers other domains"
             : certificate.NotAfter <= time.GetUtcNow() ? "it has expired"
             : null;
 
         // NotBefore, not NotAfter: a newer certificate can expire sooner, after a switch to a shorter profile.
-        if (ignored is null && (current.IsFallback || !current.Covers(Options.Domains) || certificate.NotBefore > current.NotBefore))
+        if (ignored is null && (current.IsFallback || !current.Covers(domains) || certificate.NotBefore > current.NotBefore))
         {
             selector.Use(certificate);
             Log.LoadedCertificate(logger, string.Join(", ", certificate.DnsNames), certificate.NotAfter);
@@ -158,12 +168,13 @@ internal sealed class AcmeRenewalService(
     internal async Task<TimeSpan> CheckAsync(CancellationToken cancellationToken)
     {
         await TrySaveAsync().ConfigureAwait(false);
-        await LoadStoredAsync(startup: false, cancellationToken).ConfigureAwait(false);
+        var domains = liveDomains.Current;
+        await LoadStoredAsync(startup: false, domains, cancellationToken).ConfigureAwait(false);
 
         var current = selector.Current;
         string? replaces = null;
 
-        if (!current.IsFallback && current.Covers(Options.Domains))
+        if (!current.IsFallback && current.Covers(domains))
         {
             replaces = CertificateFactory.GetRenewalId(current.Leaf);
             var (window, retryAfter) = await GetRenewalWindowAsync(replaces, cancellationToken).ConfigureAwait(false);
@@ -183,7 +194,7 @@ internal sealed class AcmeRenewalService(
 
         if (_lock is null)
         {
-            _lock = await renewalLock.TryAcquireAsync(issuer.CertificateKey, cancellationToken).ConfigureAwait(false);
+            _lock = await renewalLock.TryAcquireAsync(issuer.CertificateKey(domains), cancellationToken).ConfigureAwait(false);
             if (_lock is null)
             {
                 Log.RenewalLocked(logger, LockedRetry);
@@ -191,7 +202,7 @@ internal sealed class AcmeRenewalService(
             }
 
             // The previous holder may have stored a certificate since we looked: check again before ordering.
-            if (await LoadStoredAsync(startup: false, cancellationToken).ConfigureAwait(false))
+            if (await LoadStoredAsync(startup: false, domains, cancellationToken).ConfigureAwait(false))
                 return TimeSpan.Zero;
         }
 
@@ -201,7 +212,7 @@ internal sealed class AcmeRenewalService(
         CertificateBundle issued;
         try
         {
-            issued = await issuer.IssueAsync(replaces, orderCancellation.Token).ConfigureAwait(false);
+            issued = await issuer.IssueAsync(domains, replaces, orderCancellation.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (lost.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
         {
@@ -223,6 +234,7 @@ internal sealed class AcmeRenewalService(
         // Save before serving, so a shutdown right after issuance can't lose the certificate and cost another
         // order (and rate limit) on the next start. A failing store must not keep it from being served, though.
         _unsaved = issued;
+        _unsavedKey = issuer.CertificateKey(domains);
         await TrySaveAsync().ConfigureAwait(false);
 
         selector.Use(issued);
@@ -260,7 +272,7 @@ internal sealed class AcmeRenewalService(
             // Not tied to shutdown: abandoning the write when the app stops is exactly what must not happen.
             // Bounded instead, so a hanging custom store can't block shutdown forever.
             using var timeout = new CancellationTokenSource(SaveTimeout, time);
-            await store.WriteAsync(issuer.CertificateKey, CertificateFactory.ToPfx(certificate), timeout.Token)
+            await store.WriteAsync(_unsavedKey!, CertificateFactory.ToPfx(certificate), timeout.Token)
                 .ConfigureAwait(false);
             _unsaved = null;
         }
@@ -268,6 +280,40 @@ internal sealed class AcmeRenewalService(
         {
             Log.StoreWriteFailed(logger, e);
         }
+    }
+
+    /// <summary>
+    /// Copies a certificate LettuceEncrypt obtained for the same domains into the store, so moving over doesn't order
+    /// one. Returns it as PKCS#12, or <see langword="null"/> if there is none.
+    /// </summary>
+    private async Task<byte[]?> ImportLettuceEncryptAsync(IReadOnlyList<string> domains, string key)
+    {
+        var from = LettuceEncryptImport.ResolveRoot(Options.ImportLettuceEncryptFrom!);
+        byte[]? pfx;
+        try
+        {
+            pfx = LettuceEncryptImport.FindCertificate(from, Options.LettuceEncryptPfxPassword, domains, time.GetUtcNow());
+            if (pfx is null)
+                return null;
+        }
+        catch (Exception e)
+        {
+            Log.LettuceEncryptImportFailed(logger, "certificate", from, e);
+            return null;
+        }
+
+        // Serve it even if it can't be saved: the next start imports it again.
+        try
+        {
+            using var timeout = new CancellationTokenSource(SaveTimeout, time);
+            await store.WriteAsync(key, pfx, timeout.Token).ConfigureAwait(false);
+        }
+        catch (Exception e)
+        {
+            Log.StoreWriteFailed(logger, e);
+        }
+        Log.LettuceEncryptImported(logger, "certificate", from);
+        return pfx;
     }
 
     private async Task<(RenewalWindow? Window, TimeSpan? RetryAfter)> GetRenewalWindowAsync(

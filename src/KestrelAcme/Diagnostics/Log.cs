@@ -87,4 +87,19 @@ internal static partial class Log
 
     [LoggerMessage(28, LogLevel.Debug, "Answering the HTTP-01 challenge for {Domain}.")]
     public static partial void Http01ChallengeServed(ILogger logger, string domain);
+
+    [LoggerMessage(29, LogLevel.Information, "The domains changed to {Domains}; checking the certificate now.")]
+    public static partial void DomainsChanged(ILogger logger, string domains);
+
+    [LoggerMessage(30, LogLevel.Error, "The reloaded configuration is invalid and was ignored, the domains stay as they were: {Errors}")]
+    public static partial void ReloadRejected(ILogger logger, string errors);
+
+    [LoggerMessage(31, LogLevel.Information, "Imported LettuceEncrypt's {What} from {Path}.")]
+    public static partial void LettuceEncryptImported(ILogger logger, string what, string path);
+
+    [LoggerMessage(32, LogLevel.Warning, "Could not import LettuceEncrypt's {What} from {Path}.")]
+    public static partial void LettuceEncryptImportFailed(ILogger logger, string what, string path, Exception exception);
+
+    [LoggerMessage(33, LogLevel.Information, "The certificate authority refused to treat this order as a renewal ({Reason}); ordering without it.")]
+    public static partial void ReplacesRefused(ILogger logger, string reason);
 }

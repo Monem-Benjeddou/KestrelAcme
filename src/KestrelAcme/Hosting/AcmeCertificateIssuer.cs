@@ -38,10 +38,11 @@ internal sealed class AcmeCertificateIssuer(
     private AcmeOptions Options => options.Value;
 
     /// <summary>
-    /// The store key of the certificate. It includes the CA directory, so switching from staging to production
-    /// doesn't keep serving the staging certificate.
+    /// The store key of the certificate for <paramref name="domains"/>. It includes the CA directory, so switching
+    /// from staging to production doesn't keep serving the staging certificate.
     /// </summary>
-    public string CertificateKey => $"certificates/{StoreName(Options.DirectoryUri)}/{FileName(Options.Domains[0])}.pfx";
+    public string CertificateKey(IReadOnlyList<string> domains) =>
+        $"certificates/{StoreName(Options.DirectoryUri)}/{FileName(domains[0])}.pfx";
 
     /// <summary>A domain as a file name: <c>*</c> isn't allowed in Windows file names.</summary>
     internal static string FileName(string domain) =>
@@ -89,9 +90,10 @@ internal sealed class AcmeCertificateIssuer(
     }
 
     /// <summary>Orders a certificate, trying each usable challenge type in turn.</summary>
+    /// <param name="domains">The names on the certificate, the first one as the subject.</param>
     /// <param name="replaces">ARI identifier of the certificate being renewed, if any (RFC 9773 §5).</param>
     /// <param name="cancellationToken">Stops the order.</param>
-    public async Task<CertificateBundle> IssueAsync(string? replaces, CancellationToken cancellationToken)
+    public async Task<CertificateBundle> IssueAsync(IReadOnlyList<string> domains, string? replaces, CancellationToken cancellationToken)
     {
         var challengeTypes = GetChallengeTypes();
         if (challengeTypes.Count == 0)
@@ -114,19 +116,11 @@ internal sealed class AcmeCertificateIssuer(
                 var preference = challengeTypes.Skip(i).Concat(challengeTypes.Take(i)).ToList();
                 try
                 {
-                    var issued = await IssueWithAsync(client, preference, replaces, timeout.Token).ConfigureAwait(false);
+                    var issued = await IssueWithAsync(client, domains, preference, replaces, timeout.Token).ConfigureAwait(false);
                     _lastSucceeded = preference[0];
                     if (_lastFailed == preference[0])
                         _lastFailed = null;
                     return issued;
-                }
-                catch (AcmeException e) when (e.ProblemType == AcmeProblem.AlreadyReplaced && replaces is not null)
-                {
-                    // The CA won't accept "replaces" for this certificate (already renewed elsewhere, say).
-                    // It's only a hint: retry the same preference without it.
-                    Log.OrderFailed(logger, preference[0], e.Message);
-                    replaces = null;
-                    i--;
                 }
                 catch (AcmeException e) when (e.ProblemType is not (AcmeProblem.RateLimited or AcmeProblem.Unauthorized or AcmeProblem.AccountDoesNotExist))
                 {
@@ -151,11 +145,23 @@ internal sealed class AcmeCertificateIssuer(
     }
 
     private async Task<CertificateBundle> IssueWithAsync(
-        AcmeClient client, IReadOnlyList<string> preference, string? replaces, CancellationToken cancellationToken)
+        AcmeClient client, IReadOnlyList<string> domains, IReadOnlyList<string> preference, string? replaces, CancellationToken cancellationToken)
     {
-        Log.Ordering(logger, string.Join(", ", Options.Domains), preference[0]);
+        Log.Ordering(logger, string.Join(", ", domains), preference[0]);
 
-        var order = await client.NewOrderAsync(Options.Domains, Options.Profile, replaces, cancellationToken).ConfigureAwait(false);
+        AcmeResponse<AcmeOrder> order;
+        try
+        {
+            order = await client.NewOrderAsync(domains, Options.Profile, replaces, cancellationToken).ConfigureAwait(false);
+        }
+        catch (AcmeException e) when (replaces is not null && e.ProblemType is AcmeProblem.AlreadyReplaced or AcmeProblem.Unauthorized)
+        {
+            // "replaces" is only a hint, which the CA refuses for a certificate already renewed elsewhere (alreadyReplaced)
+            // or issued to another account (unauthorized: one imported from LettuceEncrypt, or after the account key was
+            // lost). Without it, the order is an ordinary one. A real account problem fails again here.
+            Log.ReplacesRefused(logger, e.Message);
+            order = await client.NewOrderAsync(domains, Options.Profile, null, cancellationToken).ConfigureAwait(false);
+        }
         var orderUrl = order.Location ?? throw new AcmeException("The certificate authority did not return an order URL.");
 
         var cleanup = new List<Func<Task>>();
@@ -170,7 +176,7 @@ internal sealed class AcmeCertificateIssuer(
                 if (authorization.Status == AcmeStatus.Valid)
                     continue; // Validated recently; the CA reuses it.
 
-                var challenge = await PrepareAsync(client, authorization, preference, cleanup, shared, cancellationToken).ConfigureAwait(false);
+                var challenge = await PrepareAsync(client, domains, authorization, preference, cleanup, shared, cancellationToken).ConfigureAwait(false);
                 pending.Add(new PendingChallenge(authorizationUrl, authorization.Identifier.Value, challenge));
             }
 
@@ -205,7 +211,7 @@ internal sealed class AcmeCertificateIssuer(
 
         var current = await PollOrderAsync(client, orderUrl, AcmeStatus.Ready, cancellationToken).ConfigureAwait(false);
 
-        var (csr, key) = CertificateFactory.CreateSigningRequest(Options.Domains.ToList(), Options.KeyAlgorithm);
+        var (csr, key) = CertificateFactory.CreateSigningRequest(domains.ToList(), Options.KeyAlgorithm);
         using (key)
         {
             current = (await client.FinalizeAsync(current.Finalize, csr, cancellationToken).ConfigureAwait(false)).Value;
@@ -222,14 +228,14 @@ internal sealed class AcmeCertificateIssuer(
 
     /// <summary>Picks the challenge for one authorization and serves (or publishes) its response.</summary>
     private async Task<AcmeChallenge> PrepareAsync(
-        AcmeClient client, AcmeAuthorization authorization, IReadOnlyList<string> preference, List<Func<Task>> cleanup,
+        AcmeClient client, IReadOnlyList<string> domains, AcmeAuthorization authorization, IReadOnlyList<string> preference, List<Func<Task>> cleanup,
         List<SharedAnswer> shared, CancellationToken cancellationToken)
     {
         // For "*.example.com" the identifier is "example.com" with wildcard: true (RFC 8555 §7.1.4).
         var domain = authorization.Identifier.Value;
         var shown = authorization.Wildcard ? "*." + domain : domain;
 
-        EnsureOrdered(Options.Domains, shown);
+        EnsureOrdered(domains, shown);
 
         var challenge = preference
             .Select(type => authorization.Challenges.FirstOrDefault(c => c.Type == type))
@@ -277,7 +283,7 @@ internal sealed class AcmeCertificateIssuer(
     }
 
     /// <summary>The CA chose the identifier; only ones we ordered may reach the DNS provider, a challenge certificate or the store.</summary>
-    internal static void EnsureOrdered(IList<string> domains, string identifier)
+    internal static void EnsureOrdered(IReadOnlyList<string> domains, string identifier)
     {
         if (!domains.Contains(identifier, StringComparer.Ordinal))
             throw new AcmeException($"The certificate authority asked to validate {identifier}, which was not ordered.");
@@ -391,8 +397,32 @@ internal sealed class AcmeCertificateIssuer(
         if (await store.ReadAsync(storeKey, cancellationToken).ConfigureAwait(false) is { } pem)
             return AccountKey.FromPem(Encoding.UTF8.GetString(pem));
 
-        var key = AccountKey.Generate();
+        // LettuceEncrypt's account, if moving over from it: certificates it obtained can then be renewed as renewals.
+        var key = ImportLettuceEncryptAccount() ?? AccountKey.Generate();
         await store.WriteAsync(storeKey, Encoding.UTF8.GetBytes(key.ExportPem()), cancellationToken).ConfigureAwait(false);
         return key;
+    }
+
+    private AccountKey? ImportLettuceEncryptAccount()
+    {
+        if (Options.ImportLettuceEncryptFrom is not { } path)
+            return null;
+
+        var from = LettuceEncryptImport.ResolveRoot(path);
+        try
+        {
+            if (LettuceEncryptImport.FindAccountKeyPem(from, Options.DirectoryUri) is not { } pem)
+                return null;
+            var key = AccountKey.FromPem(pem);
+            Log.LettuceEncryptImported(logger, "account", from);
+            return key;
+        }
+        catch (Exception e)
+        {
+            // An RSA account key, say: a new account works just as well, renewals of imported certificates only lose
+            // their exemption from rate limits.
+            Log.LettuceEncryptImportFailed(logger, "account", from, e);
+            return null;
+        }
     }
 }

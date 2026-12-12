@@ -79,6 +79,7 @@ public static class AcmeServiceCollectionExtensions
         services.TryAddSingleton<IAcmeLock>(sp => sp.GetRequiredService<IAcmeStore>() is FileSystemAcmeStore files
             ? new FileSystemAcmeLock(files)
             : ActivatorUtilities.CreateInstance<UncoordinatedAcmeLock>(sp));
+        services.AddSingleton<AcmeDomains>();
         services.AddSingleton<CertificateSelector>();
         services.AddSingleton<ChallengeResponder>();
         services.AddSingleton<AcmeCertificateIssuer>();

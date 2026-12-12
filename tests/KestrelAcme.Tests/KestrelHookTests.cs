@@ -45,6 +45,19 @@ public sealed class KestrelHookTests : IDisposable
     }
 
     [Fact]
+    public void UseKestrelAcme_endpoint_gets_the_current_certificate_without_a_placeholder()
+    {
+        var issued = CertificateFactory.CreateFallback(["example.com"], DateTimeOffset.UtcNow);
+        _selector.Use(issued);
+        var ssl = new SslServerAuthenticationOptions();
+
+        _setup.Serve(Connection(new ClientHello("example.com", ["h2"])), ssl);
+
+        Assert.Same(issued.Context, ssl.ServerCertificateContext);
+        Assert.Null(ssl.ApplicationProtocols); // left to Kestrel (TCP) or QUIC (h3)
+    }
+
+    [Fact]
     public void Endpoint_with_its_own_certificate_is_left_alone()
     {
         var own = CertificateFactory.CreateFallback(["own.example"], DateTimeOffset.UtcNow);
