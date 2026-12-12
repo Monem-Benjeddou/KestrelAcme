@@ -68,8 +68,13 @@ public sealed class MigrationTests(PebbleFixture pebble, ITestOutputHelper outpu
             File.WriteAllBytes(Path.Combine(_lettuce, "certs", thumbprint + ".pfx"), issued.Leaf.Export(X509ContentType.Pfx, "pw"));
         }
         accountPem = File.ReadAllText(Path.Combine(_storage, "accounts", AcmeCertificateIssuer.StoreName(PebbleFixture.Directory), "account.pem"));
-        using (var key = ECDsa.Create())
+
+        // LettuceEncrypt names the folder after the CA's host:port, which Windows can't create for Pebble's port 14000
+        // (real CAs use 443). There the certificate is imported alone and renewed by a new account.
+        var withAccount = !OperatingSystem.IsWindows();
+        if (withAccount)
         {
+            using var key = ECDsa.Create();
             key.ImportFromPem(accountPem);
             var folder = Directory.CreateDirectory(Path.Combine(_lettuce, "accounts", PebbleFixture.Directory.Authority, "dir"));
             File.WriteAllText(Path.Combine(folder.FullName, "1.json"),
@@ -95,7 +100,8 @@ public sealed class MigrationTests(PebbleFixture pebble, ITestOutputHelper outpu
             await pebble.SetRenewalInfoAsync(app.Selector.Current.Leaf, now.AddHours(-2), now.AddHours(-1));
             app.Renewal.RequestCheck();
             await app.WaitForCertificateAsync(thumbprint);
-            Assert.Equal(accountPem, File.ReadAllText(Path.Combine(fresh, "accounts", AcmeCertificateIssuer.StoreName(PebbleFixture.Directory), "account.pem")));
+            if (withAccount)
+                Assert.Equal(accountPem, File.ReadAllText(Path.Combine(fresh, "accounts", AcmeCertificateIssuer.StoreName(PebbleFixture.Directory), "account.pem")));
         }
         finally
         {
