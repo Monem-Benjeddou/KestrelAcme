@@ -56,6 +56,17 @@ public sealed class AcmeOptions
 
     /// <summary>How long to wait for the certificate authority to validate challenges and issue the certificate.</summary>
     public TimeSpan IssuanceTimeout { get; set; } = TimeSpan.FromMinutes(5);
+
+    /// <summary>
+    /// Moving from LettuceEncrypt: the folder it kept its data in, the directory passed to <c>PersistDataToDirectory</c>,
+    /// or <c>"."</c> (the app's folder) if that wasn't called. While nothing is stored yet, its account and a valid
+    /// certificate for the same domains (from that folder or the current user's certificate store) are imported, so
+    /// nothing new is ordered. Relative paths start at the app's folder.
+    /// </summary>
+    public string? ImportLettuceEncryptFrom { get; set; }
+
+    /// <summary>The password LettuceEncrypt's <c>.pfx</c> files were saved with, if <c>PersistDataToDirectory</c> was given one.</summary>
+    public string? LettuceEncryptPfxPassword { get; set; }
 }
 
 /// <summary>Well-known ACME directory URLs.</summary>

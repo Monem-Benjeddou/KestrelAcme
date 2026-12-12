@@ -6,6 +6,7 @@ using KestrelAcme.Hosting;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -25,11 +26,14 @@ internal sealed class TestApp : IAsyncDisposable
 
     public static async Task<TestApp> StartAsync(
         PebbleFixture pebble, ITestOutputHelper output, string domain, string storagePath, Action<AcmeOptions>? configure = null,
-        Action<IServiceCollection>? services = null, int httpPort = PebbleFixture.HttpPort, int tlsPort = PebbleFixture.TlsPort)
+        Action<IServiceCollection>? services = null, int httpPort = PebbleFixture.HttpPort, int tlsPort = PebbleFixture.TlsPort,
+        Action<KestrelServerOptions>? kestrel = null)
     {
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions { ContentRootPath = AppContext.BaseDirectory });
         builder.Logging.ClearProviders().AddProvider(new TestOutputLoggerProvider(output)).SetMinimumLevel(LogLevel.Debug);
         builder.WebHost.UseUrls($"http://127.0.0.1:{httpPort}", $"https://127.0.0.1:{tlsPort}");
+        if (kestrel is not null)
+            builder.WebHost.ConfigureKestrel(kestrel); // explicit endpoints replace the URLs above
 
         builder.Services.AddKestrelAcme(o =>
         {
@@ -54,8 +58,9 @@ internal sealed class TestApp : IAsyncDisposable
     /// <summary>Waits until a CA-issued certificate is being served (other than <paramref name="previous"/>).</summary>
     public async Task<CertificateBundle> WaitForCertificateAsync(string? previousThumbprint = null)
     {
-        var deadline = DateTime.UtcNow.AddSeconds(60);
-        while (DateTime.UtcNow < deadline)
+        // Stopwatch, not the wall clock: a laptop that sleeps mid-test would otherwise time out with nothing wrong.
+        var elapsed = System.Diagnostics.Stopwatch.StartNew();
+        while (elapsed.Elapsed < TimeSpan.FromSeconds(60))
         {
             var current = Selector.Current;
             if (!current.IsFallback && current.Leaf.Thumbprint != previousThumbprint)

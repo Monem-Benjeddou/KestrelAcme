@@ -35,6 +35,22 @@ internal sealed class KestrelOptionsSetup(
 
     internal void OnAuthenticate(ConnectionContext connection, SslServerAuthenticationOptions ssl)
     {
+        if (TryServeChallenge(connection, ssl)
+            || !selector.IsPlaceholder(ssl.ServerCertificateContext?.TargetCertificate ?? ssl.ServerCertificate))
+            return;
+
+        UseCertificate(ssl, selector.Current.Context);
+    }
+
+    /// <summary>For an endpoint that only serves the ACME certificate (<see cref="AcmeListenOptionsExtensions.UseKestrelAcme"/>).</summary>
+    internal void Serve(ConnectionContext connection, SslServerAuthenticationOptions ssl)
+    {
+        if (!TryServeChallenge(connection, ssl))
+            UseCertificate(ssl, selector.Current.Context);
+    }
+
+    private bool TryServeChallenge(ConnectionContext connection, SslServerAuthenticationOptions ssl)
+    {
         var clientHello = connection.Features.Get<ClientHello>();
 
         // RFC 8737: a validation connection offers only acme-tls/1 and must get the challenge certificate.
@@ -47,13 +63,9 @@ internal sealed class KestrelOptionsSetup(
             Log.TlsAlpnChallengeServed(logger, clientHello!.ServerName!);
             UseCertificate(ssl, challenge.Context);
             ssl.ApplicationProtocols = AcmeTlsOnly;
-            return;
+            return true;
         }
-
-        if (!selector.IsPlaceholder(ssl.ServerCertificateContext?.TargetCertificate ?? ssl.ServerCertificate))
-            return;
-
-        UseCertificate(ssl, selector.Current.Context);
+        return false;
     }
 
     private static void UseCertificate(SslServerAuthenticationOptions ssl, SslStreamCertificateContext context)
