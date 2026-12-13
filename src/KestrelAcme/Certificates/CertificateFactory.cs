@@ -18,7 +18,9 @@ internal static class CertificateFactory
     public static (byte[] Csr, AsymmetricAlgorithm Key) CreateSigningRequest(
         IReadOnlyList<string> domains, CertificateKeyAlgorithm algorithm)
     {
-        var subject = new X500DistinguishedName($"CN={domains[0]}");
+        // An address isn't a common name: the subject names the first domain, or is empty for addresses only.
+        var commonName = domains.FirstOrDefault(d => !IpAddresses.Is(d));
+        var subject = new X500DistinguishedName(commonName is null ? "" : $"CN={commonName}");
         AsymmetricAlgorithm key;
         CertificateRequest request;
 
@@ -196,14 +198,15 @@ internal static class CertificateFactory
         return $"{Base64Url.Encode(keyId.Span)}.{Base64Url.Encode(certificate.SerialNumberBytes.Span)}";
     }
 
+    /// <summary>The DNS names and IP addresses (canonical text) the certificate covers.</summary>
     public static IReadOnlyList<string> GetDnsNames(X509Certificate2 certificate)
     {
         foreach (var extension in certificate.Extensions)
         {
-            if (extension is X509SubjectAlternativeNameExtension san)
-                return san.EnumerateDnsNames().ToList();
-            if (extension.Oid?.Value == "2.5.29.17")
-                return new X509SubjectAlternativeNameExtension(extension.RawData, extension.Critical).EnumerateDnsNames().ToList();
+            var san = extension as X509SubjectAlternativeNameExtension
+                ?? (extension.Oid?.Value == "2.5.29.17" ? new X509SubjectAlternativeNameExtension(extension.RawData, extension.Critical) : null);
+            if (san is not null)
+                return san.EnumerateDnsNames().Concat(san.EnumerateIPAddresses().Select(IpAddresses.Canonical)).ToList();
         }
         return [];
     }
@@ -212,7 +215,12 @@ internal static class CertificateFactory
     {
         var builder = new SubjectAlternativeNameBuilder();
         foreach (var domain in domains)
-            builder.AddDnsName(domain);
+        {
+            if (IpAddresses.TryNormalize(domain, out var address))
+                builder.AddIpAddress(System.Net.IPAddress.Parse(address));
+            else
+                builder.AddDnsName(domain);
+        }
         return builder.Build();
     }
 }

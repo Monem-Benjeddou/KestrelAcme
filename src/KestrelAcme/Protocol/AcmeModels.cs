@@ -39,6 +39,9 @@ internal static class AcmeStatus
 internal sealed record AcmeIdentifier(string Type, string Value)
 {
     public static AcmeIdentifier Dns(string name) => new("dns", name);
+
+    /// <summary>An "ip" identifier (RFC 8738) for an address, otherwise a "dns" one.</summary>
+    public static AcmeIdentifier For(string name) => IpAddresses.Is(name) ? new("ip", name) : Dns(name);
 }
 
 internal sealed class AcmeOrder

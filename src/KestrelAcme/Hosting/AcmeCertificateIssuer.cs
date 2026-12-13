@@ -45,8 +45,9 @@ internal sealed class AcmeCertificateIssuer(
         $"certificates/{StoreName(Options.DirectoryUri)}/{FileName(domains[0])}.pfx";
 
     /// <summary>A domain as a file name: <c>*</c> isn't allowed in Windows file names.</summary>
+    /// <remarks>IPv6 colons become underscores, which no accepted domain name contains, so names can't collide.</remarks>
     internal static string FileName(string domain) =>
-        domain.StartsWith("*.", StringComparison.Ordinal) ? "_wildcard." + domain[2..] : domain;
+        domain.StartsWith("*.", StringComparison.Ordinal) ? "_wildcard." + domain[2..] : domain.Replace(':', '_');
 
     private string AccountKeyKey => $"accounts/{StoreName(Options.DirectoryUri)}/account.pem";
 

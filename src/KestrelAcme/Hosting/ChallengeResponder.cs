@@ -136,7 +136,7 @@ internal sealed class ChallengeResponder(
     {
         if (!Shares || !IsHostName(host))
             return null;
-        host = host.ToLowerInvariant();
+        host = IpAddresses.TryNormalize(host, out var address) ? address : host.ToLowerInvariant();
         if (_published.TryGetValue(host, out var published))
             return published;
 
@@ -241,10 +241,11 @@ internal sealed class ChallengeResponder(
     internal static bool IsToken(string token) =>
         token.Length is >= 22 and <= 128 && token.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_');
 
-    /// <summary>An ASCII host name, as sent in SNI. Anything else is never looked up.</summary>
+    /// <summary>An ASCII host name, as sent in SNI, or an IP address. Anything else is never looked up.</summary>
     internal static bool IsHostName(string name) =>
-        name.Length is > 0 and <= 253 && name[0] != '.' && !name.Contains("..", StringComparison.Ordinal)
-        && name.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '.');
+        IpAddresses.Is(name) ||
+        (name.Length is > 0 and <= 253 && name[0] != '.' && !name.Contains("..", StringComparison.Ordinal)
+        && name.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '.'));
 }
 
 /// <summary>

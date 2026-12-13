@@ -87,7 +87,7 @@ internal sealed class AcmeClient
         var directory = await GetDirectoryAsync(cancellationToken).ConfigureAwait(false);
         var request = new NewOrderRequest
         {
-            Identifiers = domains.Select(AcmeIdentifier.Dns).ToList(),
+            Identifiers = domains.Select(AcmeIdentifier.For).ToList(),
             Profile = profile,
             Replaces = replaces,
         };

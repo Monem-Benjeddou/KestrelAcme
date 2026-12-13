@@ -77,6 +77,41 @@ public sealed class CertificateManagementTests(PebbleFixture pebble, ITestOutput
     }
 
     [PebbleFact]
+    public async Task Issues_an_ip_address_certificate_with_http01()
+    {
+        await using var app = await TestApp.StartAsync(pebble, output, "127.0.0.1", _storage,
+            o => o.Challenges = AcmeChallengeTypes.Http01);
+        var issued = await app.WaitForCertificateAsync();
+
+        // A client connecting to an address sends no server name.
+        var (leaf, _, _) = await TestApp.HandshakeAsync("127.0.0.1");
+        Assert.Equal(issued.Leaf.Thumbprint, leaf.Thumbprint);
+        Assert.Equal(["127.0.0.1"], Certificates.CertificateFactory.GetDnsNames(leaf));
+    }
+
+    [PebbleFact]
+    public async Task An_address_and_a_name_get_their_own_certificates_with_tls_alpn01()
+    {
+        // TLS-ALPN-01 names the address by its reverse name, 1.0.0.127.in-addr.arpa (RFC 8738 §6).
+        await using var app = await TestApp.StartAsync(pebble, output, "127.0.0.1", _storage, o =>
+        {
+            o.Domains.Add("named.kestrelacme.test");
+            o.CertificatePerDomain = true;
+            o.Challenges = AcmeChallengeTypes.TlsAlpn01;
+        });
+
+        var elapsed = System.Diagnostics.Stopwatch.StartNew();
+        while (app.Selector.All.Count(c => !c.IsFallback) < 2 && elapsed.Elapsed < TimeSpan.FromSeconds(60))
+            await Task.Delay(100);
+
+        foreach (var name in new[] { "127.0.0.1", "named.kestrelacme.test" })
+        {
+            var (leaf, _, _) = await TestApp.HandshakeAsync(name);
+            Assert.Equal([name], Certificates.CertificateFactory.GetDnsNames(leaf));
+        }
+    }
+
+    [PebbleFact]
     public async Task On_demand_orders_during_the_first_handshake_for_an_allowed_name_only()
     {
         await using var app = await TestApp.StartAsync(pebble, output, "base.ondemand.kestrelacme.test", _storage,
