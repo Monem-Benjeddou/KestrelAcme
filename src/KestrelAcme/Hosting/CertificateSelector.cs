@@ -14,7 +14,9 @@ internal sealed class CertificateSelector
     {
         _time = time;
         var domains = options.Value.Domains;
-        Placeholder = CertificateFactory.CreateFallback(domains.Count > 0 ? domains.ToList() : ["localhost"], time.GetUtcNow());
+        Placeholder = options.Value.GetFallbackCertificate() is { } fallback
+            ? new CertificateBundle(fallback, [], isFallback: true)
+            : CertificateFactory.CreateFallback(domains.Count > 0 ? domains.ToList() : ["localhost"], time.GetUtcNow());
         _current = Placeholder;
     }
 
@@ -26,12 +28,17 @@ internal sealed class CertificateSelector
 
     public CertificateBundle Current => _current;
 
+    /// <summary>Raised after a new certificate started being served.</summary>
+    public event Action<CertificateBundle>? Changed;
+
     /// <summary>Serves <paramref name="certificate"/> from the next handshake on, and retires the previous one.</summary>
     public void Use(CertificateBundle certificate)
     {
         var previous = Interlocked.Exchange(ref _current, certificate);
-        if (!ReferenceEquals(previous, certificate))
-            previous.Retire(_time);
+        if (ReferenceEquals(previous, certificate))
+            return;
+        previous.Retire(_time);
+        Changed?.Invoke(certificate);
     }
 
     public bool IsPlaceholder(X509Certificate? certificate) =>

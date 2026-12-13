@@ -102,4 +102,16 @@ internal static partial class Log
 
     [LoggerMessage(33, LogLevel.Information, "The certificate authority refused to treat this order as a renewal ({Reason}); ordering without it.")]
     public static partial void ReplacesRefused(ILogger logger, string reason);
+
+    [LoggerMessage(34, LogLevel.Warning, "The certificate authority offers no chain from '{Preferred}'; serving its default chain.")]
+    public static partial void PreferredChainNotOffered(ILogger logger, string preferred);
+
+    [LoggerMessage(35, LogLevel.Warning, "Revoked the certificate for {Domains} (reason: {Reason}); ordering a new one.")]
+    public static partial void Revoked(ILogger logger, string domains, AcmeRevocationReason reason);
+
+    [LoggerMessage(36, LogLevel.Information, "Renewal requested; ordering a new certificate now.")]
+    public static partial void RenewalRequested(ILogger logger);
+
+    [LoggerMessage(37, LogLevel.Error, "A handler of AcmeCertificates.Changed threw.")]
+    public static partial void ChangedHandlerFailed(ILogger logger, Exception exception);
 }

@@ -11,6 +11,7 @@ internal sealed class AcmeDirectory
     public required Uri NewAccount { get; init; }
     public required Uri NewOrder { get; init; }
     public Uri? RenewalInfo { get; init; }
+    public Uri? RevokeCert { get; init; }
     public AcmeDirectoryMeta? Meta { get; init; }
 }
 
@@ -128,6 +129,12 @@ internal sealed class FinalizeRequest
     public required string Csr { get; init; }
 }
 
+internal sealed class RevokeRequest
+{
+    public required string Certificate { get; init; }
+    public int? Reason { get; init; }
+}
+
 internal sealed class EmptyObject;
 
 internal sealed class JwsMessage
@@ -150,6 +157,7 @@ internal sealed class JwsMessage
 [JsonSerializable(typeof(NewAccountRequest))]
 [JsonSerializable(typeof(NewOrderRequest))]
 [JsonSerializable(typeof(FinalizeRequest))]
+[JsonSerializable(typeof(RevokeRequest))]
 [JsonSerializable(typeof(EmptyObject))]
 [JsonSerializable(typeof(JwsMessage))]
 internal sealed partial class AcmeJsonContext : JsonSerializerContext;

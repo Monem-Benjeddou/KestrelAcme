@@ -49,7 +49,51 @@ internal sealed class AcmeRenewalService(
     // the same certificate nor multiply failed attempts (and the CA's rate limits) while this one backs off.
     private IAsyncDisposable? _lock;
 
+    // RenewNowAsync: the thumbprint of the certificate to replace regardless of its renewal window, and who waits.
+    private readonly object _renewNowGate = new();
+    private string? _replaceNow;
+    private TaskCompletionSource? _renewNowWaiter;
+
     private AcmeOptions Options => options.Value;
+
+    /// <summary>
+    /// Orders a new certificate now, whatever the renewal window says. Completes once one other than
+    /// <paramref name="toReplace"/> is served (from this instance or another one), or fails with the first failed attempt;
+    /// attempts go on with backoff either way.
+    /// </summary>
+    public Task RenewNowAsync(CertificateBundle toReplace, CancellationToken cancellationToken)
+    {
+        TaskCompletionSource waiter;
+        lock (_renewNowGate)
+        {
+            _replaceNow = toReplace.Leaf.Thumbprint;
+            waiter = _renewNowWaiter ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        }
+        Log.RenewalRequested(logger);
+        RequestCheck();
+        return waiter.Task.WaitAsync(cancellationToken);
+    }
+
+    /// <summary>Settles RenewNowAsync: done once the certificate it asked to replace is no longer served.</summary>
+    private void SettleRenewNow(Exception? failure)
+    {
+        TaskCompletionSource? waiter;
+        lock (_renewNowGate)
+        {
+            if (_replaceNow is null)
+                return;
+            if (failure is null && selector.Current.Leaf.Thumbprint == _replaceNow)
+                return;
+            if (failure is null)
+                _replaceNow = null;
+            waiter = _renewNowWaiter;
+            _renewNowWaiter = null;
+        }
+        if (failure is null)
+            waiter?.TrySetResult();
+        else
+            waiter?.TrySetException(failure);
+    }
 
     /// <summary>Makes the service look at the certificate now instead of at the next scheduled check.</summary>
     public void RequestCheck()
@@ -150,6 +194,7 @@ internal sealed class AcmeRenewalService(
                 }
                 catch (Exception e) when (!stoppingToken.IsCancellationRequested)
                 {
+                    SettleRenewNow(e);
                     failures++;
                     wait = RenewalPlanner.GetRetryDelay(failures, (e as AcmeException)?.RetryAfter);
                     Log.RenewalFailed(logger, e, failures, wait);
@@ -170,13 +215,17 @@ internal sealed class AcmeRenewalService(
         await TrySaveAsync().ConfigureAwait(false);
         var domains = liveDomains.Current;
         await LoadStoredAsync(startup: false, domains, cancellationToken).ConfigureAwait(false);
+        SettleRenewNow(null); // another instance may have replaced it
 
         var current = selector.Current;
         string? replaces = null;
+        var renewNow = _replaceNow == current.Leaf.Thumbprint;
 
         if (!current.IsFallback && current.Covers(domains))
-        {
             replaces = CertificateFactory.GetRenewalId(current.Leaf);
+
+        if (replaces is not null && !renewNow)
+        {
             var (window, retryAfter) = await GetRenewalWindowAsync(replaces, cancellationToken).ConfigureAwait(false);
 
             var now = time.GetUtcNow();
@@ -239,6 +288,7 @@ internal sealed class AcmeRenewalService(
 
         selector.Use(issued);
         _windowPosition = Random.Shared.NextDouble();
+        SettleRenewNow(null);
 
         // Released before the certificate is stored, the lock would let another instance order one again.
         if (_unsaved is null)

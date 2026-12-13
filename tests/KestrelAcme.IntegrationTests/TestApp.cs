@@ -23,6 +23,7 @@ internal sealed class TestApp : IAsyncDisposable
 
     public CertificateSelector Selector => _app.Services.GetRequiredService<CertificateSelector>();
     public AcmeRenewalService Renewal => _app.Services.GetRequiredService<AcmeRenewalService>();
+    public IServiceProvider Services => _app.Services;
 
     public static async Task<TestApp> StartAsync(
         PebbleFixture pebble, ITestOutputHelper output, string domain, string storagePath, Action<AcmeOptions>? configure = null,

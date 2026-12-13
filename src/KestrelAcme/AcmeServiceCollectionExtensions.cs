@@ -94,6 +94,9 @@ public static class AcmeServiceCollectionExtensions
         });
 
         services.AddSingleton<AcmeRenewalService>();
+        services.AddSingleton(sp => new AcmeCertificates(
+            sp.GetRequiredService<CertificateSelector>(), sp.GetRequiredService<AcmeRenewalService>(),
+            sp.GetRequiredService<AcmeCertificateIssuer>(), sp.GetRequiredService<Microsoft.Extensions.Logging.ILogger<AcmeCertificates>>()));
         services.AddHostedService(sp => sp.GetRequiredService<AcmeRenewalService>());
         services.AddTransient<IStartupFilter, Http01ChallengeStartupFilter>();
         // First in line: endpoint and HTTPS defaults only apply to endpoints created after they are set, so this

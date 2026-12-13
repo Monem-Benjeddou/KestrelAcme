@@ -72,6 +72,29 @@ internal static class CertificateFactory
         return bundle;
     }
 
+    /// <summary>
+    /// Whether the topmost certificate of a PEM chain was issued by (or is) <paramref name="issuerName"/>, compared
+    /// with its common name, case-insensitively.
+    /// </summary>
+    public static bool ChainIsFrom(string pemChain, string issuerName)
+    {
+        var chain = new X509Certificate2Collection();
+        chain.ImportFromPem(pemChain);
+        try
+        {
+            if (chain.Count == 0)
+                return false;
+            var top = chain[^1];
+            return string.Equals(top.GetNameInfo(X509NameType.SimpleName, forIssuer: true), issuerName, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(top.GetNameInfo(X509NameType.SimpleName, forIssuer: false), issuerName, StringComparison.OrdinalIgnoreCase);
+        }
+        finally
+        {
+            foreach (var certificate in chain)
+                certificate.Dispose();
+        }
+    }
+
     public static byte[] ToPfx(CertificateBundle bundle)
     {
         var collection = new X509Certificate2Collection(bundle.Leaf);

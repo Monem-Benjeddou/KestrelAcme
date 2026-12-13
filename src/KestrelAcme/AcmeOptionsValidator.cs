@@ -53,6 +53,12 @@ internal sealed class AcmeOptionsValidator(IEnumerable<IDnsChallengeProvider> dn
         else if (options.ExternalAccountBinding is { } binding && !Protocol.Base64Url.TryDecodeLenient(binding.HmacKey, out _))
             errors.Add("ExternalAccountBinding.HmacKey is not valid base64 or base64url.");
 
+        if (options.GetFallbackCertificate() is { HasPrivateKey: false })
+            errors.Add("The certificate given to AcmeOptions.UseFallbackCertificate needs its private key.");
+
+        if (options.PreferredChain is { } chain && string.IsNullOrWhiteSpace(chain))
+            errors.Add("AcmeOptions.PreferredChain can't be blank.");
+
         return errors.Count == 0 ? ValidateOptionsResult.Success : ValidateOptionsResult.Fail(errors);
     }
 
