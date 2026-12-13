@@ -28,6 +28,11 @@ internal sealed class AcmeCertificateIssuer(
     private readonly IDnsChallengeProvider? _dns = dnsProviders.LastOrDefault();
 
     private readonly SemaphoreSlim _clientLock = new(1, 1);
+
+    // Many certificates at once (CertificatePerDomain on a first start, a burst of on-demand names) order a few at a
+    // time instead of all together, which would hit the CA's rate limits and its pending-authorization cap.
+    internal const int MaxConcurrentOrders = 4;
+    private readonly SemaphoreSlim _orderSlots = new(MaxConcurrentOrders, MaxConcurrentOrders);
     private AcmeClient? _client;
 
     // The challenge type that last worked, tried first next time; the one that last failed, tried last.
@@ -101,6 +106,9 @@ internal sealed class AcmeCertificateIssuer(
                 "No enabled challenge type can be answered: HTTP-01 needs an http:// endpoint, TLS-ALPN-01 an https:// "
                 + "endpoint and DNS-01 a registered IDnsChallengeProvider.");
 
+        // Waiting for a slot doesn't count against IssuanceTimeout.
+        await _orderSlots.WaitAsync(cancellationToken).ConfigureAwait(false);
+        using var slot = new Releaser(_orderSlots);
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(Options.IssuanceTimeout);
 
@@ -244,6 +252,11 @@ internal sealed class AcmeCertificateIssuer(
 
         Log.PreferredChainNotOffered(logger, preferred);
         return pem;
+    }
+
+    private sealed class Releaser(SemaphoreSlim semaphore) : IDisposable
+    {
+        public void Dispose() => semaphore.Release();
     }
 
     private sealed record PendingChallenge(Uri AuthorizationUrl, string Domain, AcmeChallenge Challenge);
