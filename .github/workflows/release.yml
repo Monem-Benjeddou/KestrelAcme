@@ -37,7 +37,9 @@ jobs:
       - run: dotnet test -c Release
 
       - name: Pack
-        run: dotnet pack src/KestrelAcme -c Release -o artifacts -p:Version=${TAG#v}
+        run: |
+          dotnet pack src/KestrelAcme -c Release -o artifacts -p:Version=${TAG#v}
+          dotnet pack src/KestrelAcme.Yarp -c Release -o artifacts -p:Version=${TAG#v}
 
       - name: GitHub release
         env:

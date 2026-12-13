@@ -34,6 +34,7 @@ the library most people used, was archived in 2025, and certificate lifetimes ke
 - **Zero downtime:** the stored certificate loads before the first connection, and renewals swap in live.
 - **Add domains without a restart** by editing configuration.
 - **One certificate or one per domain, or on demand:** certificates for your customers' domains, ordered on their first visit.
+- **YARP:** with `KestrelAcme.Yarp`, a certificate for every host your routes match.
 - **Several replicas, one certificate:** on a shared volume or in Kubernetes, with no extra setup.
 - **Keeps your LettuceEncrypt certificate and account** when you switch.
 - **In your hands:** renew or revoke from code, a `Changed` event for every new certificate, a preferred chain, your own fallback certificate.

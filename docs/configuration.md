@@ -96,6 +96,27 @@ demand are kept in the store, loaded on their name's first handshake after a res
 whose order failed gets the default certificate until a retry succeeds, without making handshakes wait. Wildcard
 names can't be ordered on demand. `Domains` is optional here; configured ones work as usual.
 
+## Behind YARP
+
+With [YARP](https://github.com/dotnet/yarp) in the same app, the `KestrelAcme.Yarp` package gets a certificate for
+every host your routes match. It is on-demand TLS with a policy that allows exactly those hosts, so a route added at
+run time is covered on its first visit, and a removed one stops being renewed:
+
+```csharp
+builder.Services.AddKestrelAcme(o =>
+{
+    o.Email = "ops@example.com";
+    o.AcceptTermsOfService = true;
+});
+builder.Services.AddReverseProxy()
+    .LoadFromConfig(builder.Configuration.GetSection("ReverseProxy"))
+    .AddKestrelAcmeCertificates();
+```
+
+Wildcard route hosts such as `*.example.com` are left out, since anyone could make up names under them that each cost
+an order: put a wildcard certificate (DNS-01) for them in `Domains`. To combine with a policy of your own, call
+`YarpRouteHostPolicy` from it; the last policy registered is the one used.
+
 ## Adding domains without a restart
 
 `Domains` follows configuration reloads: edit `appsettings.json` (or any configuration source that reloads) and the
