@@ -35,11 +35,17 @@ public static class AcmeListenOptionsExtensions
         {
             // HTTP/1.1 and HTTP/2 connections come through the ClientHello middleware, so TLS-ALPN-01 is answered here
             // too. Kestrel picks the ALPN protocols when ApplicationProtocols is left null, and QUIC sets h3 itself.
-            OnConnection = context =>
+            OnConnection = async context =>
             {
+                var serverName = context.ClientHelloInfo.ServerName;
+                if (context.Connection.Features.Get<ClientHello>() is null // QUIC: the middleware didn't wait for it
+                    && setup.OnDemand is { OnDemandEnabled: true } renewal && !string.IsNullOrEmpty(serverName)
+                    && services.GetRequiredService<CertificateSelector>().Find(serverName) is null)
+                    await renewal.EnsureOnDemandAsync(serverName, context.CancellationToken).ConfigureAwait(false);
+
                 var ssl = new SslServerAuthenticationOptions();
-                setup.Serve(context.Connection, ssl);
-                return ValueTask.FromResult(ssl);
+                setup.Serve(context.Connection, serverName, ssl);
+                return ssl;
             },
         });
     }

@@ -17,6 +17,7 @@ namespace KestrelAcme.Hosting;
 internal sealed class KestrelOptionsSetup(
     CertificateSelector selector,
     ChallengeResponder challenges,
+    IServiceProvider services,
     ILogger<KestrelOptionsSetup> logger) : IConfigureOptions<KestrelServerOptions>
 {
     private static readonly List<SslApplicationProtocol> AcmeTlsOnly = [new(ChallengeResponder.AcmeTlsProtocol)];
@@ -24,7 +25,7 @@ internal sealed class KestrelOptionsSetup(
     public void Configure(KestrelServerOptions options)
     {
         options.ConfigureEndpointDefaults(listen =>
-            listen.Use(next => new ClientHelloMiddleware(next, challenges, logger).InvokeAsync));
+            listen.Use(next => new ClientHelloMiddleware(next, challenges, selector, () => OnDemand, logger).InvokeAsync));
 
         options.ConfigureHttpsDefaults(https =>
         {
@@ -33,20 +34,27 @@ internal sealed class KestrelOptionsSetup(
         });
     }
 
+    // Resolved on first use: the renewal service depends on the server, which is being configured here.
+    private AcmeRenewalService? _renewal;
+
+    internal AcmeRenewalService? OnDemand =>
+        _renewal ??= services.GetService(typeof(AcmeRenewalService)) as AcmeRenewalService;
+
     internal void OnAuthenticate(ConnectionContext connection, SslServerAuthenticationOptions ssl)
     {
         if (TryServeChallenge(connection, ssl)
             || !selector.IsPlaceholder(ssl.ServerCertificateContext?.TargetCertificate ?? ssl.ServerCertificate))
             return;
 
-        UseCertificate(ssl, selector.Current.Context);
+        UseCertificate(ssl, selector.Select(connection.Features.Get<ClientHello>()?.ServerName).Context);
     }
 
     /// <summary>For an endpoint that only serves the ACME certificate (<see cref="AcmeListenOptionsExtensions.UseKestrelAcme"/>).</summary>
-    internal void Serve(ConnectionContext connection, SslServerAuthenticationOptions ssl)
+    /// <remarks>QUIC connections skip the ClientHello middleware, so the server name comes from Kestrel.</remarks>
+    internal void Serve(ConnectionContext connection, string? serverName, SslServerAuthenticationOptions ssl)
     {
         if (!TryServeChallenge(connection, ssl))
-            UseCertificate(ssl, selector.Current.Context);
+            UseCertificate(ssl, selector.Select(serverName).Context);
     }
 
     private bool TryServeChallenge(ConnectionContext connection, SslServerAuthenticationOptions ssl)

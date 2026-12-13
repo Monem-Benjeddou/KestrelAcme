@@ -56,6 +56,50 @@ public sealed class CertificateManagementTests(PebbleFixture pebble, ITestOutput
         Assert.Equal("Revoked", await pebble.GetCertificateStatusAsync(serial));
     }
 
+    [PebbleFact]
+    public async Task Each_domain_gets_its_own_certificate_picked_by_server_name()
+    {
+        await using var app = await TestApp.StartAsync(pebble, output, "a.perdomain.kestrelacme.test", _storage, o =>
+        {
+            o.Domains.Add("b.perdomain.kestrelacme.test");
+            o.CertificatePerDomain = true;
+        });
+
+        var elapsed = System.Diagnostics.Stopwatch.StartNew();
+        while (app.Selector.All.Count(c => !c.IsFallback) < 2 && elapsed.Elapsed < TimeSpan.FromSeconds(60))
+            await Task.Delay(100);
+
+        foreach (var name in new[] { "a.perdomain.kestrelacme.test", "b.perdomain.kestrelacme.test" })
+        {
+            var (leaf, _, _) = await TestApp.HandshakeAsync(name);
+            Assert.Equal([name], Certificates.CertificateFactory.GetDnsNames(leaf));
+        }
+    }
+
+    [PebbleFact]
+    public async Task On_demand_orders_during_the_first_handshake_for_an_allowed_name_only()
+    {
+        await using var app = await TestApp.StartAsync(pebble, output, "base.ondemand.kestrelacme.test", _storage,
+            services: s => s.AddSingleton<IOnDemandCertificatePolicy>(new SuffixPolicy(".shops.kestrelacme.test")));
+        var configured = await app.WaitForCertificateAsync();
+
+        // The first handshake waits for the order and gets the new certificate.
+        var (leaf, _, _) = await TestApp.HandshakeAsync("alice.shops.kestrelacme.test").WaitAsync(TimeSpan.FromSeconds(60));
+        Assert.Equal(["alice.shops.kestrelacme.test"], Certificates.CertificateFactory.GetDnsNames(leaf));
+        Assert.Equal(leaf.Thumbprint, app.Services.GetRequiredService<AcmeCertificates>().Get("alice.shops.kestrelacme.test")?.Thumbprint);
+
+        // A name the policy refuses gets the configured certificate, and nothing is ordered.
+        var (other, _, _) = await TestApp.HandshakeAsync("evil.example.test");
+        Assert.Equal(configured.Leaf.Thumbprint, other.Thumbprint);
+        Assert.Null(app.Renewal.Find("evil.example.test"));
+    }
+
+    private sealed class SuffixPolicy(string suffix) : IOnDemandCertificatePolicy
+    {
+        public ValueTask<bool> IsAllowedAsync(string domain, CancellationToken cancellationToken) =>
+            ValueTask.FromResult(domain.EndsWith(suffix, StringComparison.Ordinal));
+    }
+
     public void Dispose()
     {
         try

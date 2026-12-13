@@ -114,4 +114,16 @@ internal static partial class Log
 
     [LoggerMessage(37, LogLevel.Error, "A handler of AcmeCertificates.Changed threw.")]
     public static partial void ChangedHandlerFailed(ILogger logger, Exception exception);
+
+    [LoggerMessage(38, LogLevel.Information, "Ordering a certificate on demand for {Domain}.")]
+    public static partial void OnDemandStarted(ILogger logger, string domain);
+
+    [LoggerMessage(39, LogLevel.Debug, "The on-demand policy refused {Domain}.")]
+    public static partial void OnDemandRefused(ILogger logger, string domain);
+
+    [LoggerMessage(40, LogLevel.Error, "The on-demand policy threw for {Domain}; treating it as refused.")]
+    public static partial void OnDemandPolicyFailed(ILogger logger, string domain, Exception exception);
+
+    [LoggerMessage(41, LogLevel.Information, "No longer serving or renewing the certificate for {Domains}.")]
+    public static partial void CertificateDropped(ILogger logger, string domains);
 }

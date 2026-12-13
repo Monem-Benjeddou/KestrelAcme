@@ -187,7 +187,8 @@ internal sealed class AcmeCertificateIssuer(
             {
                 await challenges.PublishAsync(shared, cancellationToken).ConfigureAwait(false);
                 // Skipped once the order is cancelled: by then another instance may have published its own answers.
-                cleanup.Add(() => cancellationToken.IsCancellationRequested ? Task.CompletedTask : challenges.UnpublishAsync());
+                var published = shared.Select(a => a.Domain).Distinct().ToList();
+                cleanup.Add(() => cancellationToken.IsCancellationRequested ? Task.CompletedTask : challenges.UnpublishAsync(published));
                 delay = ChallengeResponder.PublishDelay;
             }
             if (pending.Any(p => p.Challenge.Type == AcmeChallenge.Dns01) && Options.DnsPropagationDelay > delay)
@@ -277,7 +278,7 @@ internal sealed class AcmeCertificateIssuer(
                     challenges.RemoveHttp01(challenge.Token);
                     return Task.CompletedTask;
                 });
-                shared.Add(new SharedAnswer(AcmeChallenge.Http01, challenge.Token, keyAuthorization));
+                shared.Add(new SharedAnswer(AcmeChallenge.Http01, domain.ToLowerInvariant(), challenge.Token, keyAuthorization));
                 break;
 
             case AcmeChallenge.TlsAlpn01:
@@ -288,7 +289,7 @@ internal sealed class AcmeCertificateIssuer(
                         certificate.Retire(time);
                     return Task.CompletedTask;
                 });
-                shared.Add(new SharedAnswer(AcmeChallenge.TlsAlpn01, domain.ToLowerInvariant(), keyAuthorization));
+                shared.Add(new SharedAnswer(AcmeChallenge.TlsAlpn01, domain.ToLowerInvariant(), domain.ToLowerInvariant(), keyAuthorization));
                 break;
 
             case AcmeChallenge.Dns01:

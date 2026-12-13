@@ -45,7 +45,6 @@ TCP ─▶ ClientHello peek ─▶ TLS (OnAuthenticate) ─▶ HTTP-01 middlewar
 - **HTTP/3 needs `UseKestrelAcme()` on the endpoint** ([HTTP/3](configuration.md#http3)). Without it, an endpoint with
   `Protocols = Http1AndHttp2AndHttp3` fails to start with *"The OnAuthenticate callback is not supported with
   HTTP/3"*.
-- One certificate covers every domain: no certificate per domain.
 - Kestrel only: not IIS or HTTP.sys.
 - On Linux, ports below 1024 need root or `CAP_NET_BIND_SERVICE`
   (`sudo setcap 'cap_net_bind_service=+ep' /path/to/app`).

@@ -8,7 +8,12 @@ namespace KestrelAcme.Hosting;
 /// Kestrel connection middleware that runs before TLS: it looks at the ClientHello without consuming it and
 /// stores the result as a connection feature, for <see cref="KestrelOptionsSetup"/> to pick the certificate.
 /// </summary>
-internal sealed class ClientHelloMiddleware(ConnectionDelegate next, ChallengeResponder challenges, ILogger logger)
+internal sealed class ClientHelloMiddleware(
+    ConnectionDelegate next,
+    ChallengeResponder challenges,
+    CertificateSelector selector,
+    Func<AcmeRenewalService?>? renewal,
+    ILogger logger)
 {
     private static readonly TimeSpan PeekTimeout = TimeSpan.FromSeconds(5);
 
@@ -30,6 +35,20 @@ internal sealed class ClientHelloMiddleware(ConnectionDelegate next, ChallengeRe
             : null;
         if (shared is not null)
             connection.Features.Set(new SharedTlsAlpn01Challenge(shared));
+
+        // On-demand TLS: a name no certificate covers waits here for its order, which OnAuthenticate can't do.
+        else if (!clientHello.Offers(ChallengeResponder.AcmeTlsProtocol) && clientHello.ServerName is { } serverName
+            && selector.Find(serverName) is null && renewal?.Invoke() is { OnDemandEnabled: true } service)
+        {
+            try
+            {
+                await service.EnsureOnDemandAsync(serverName, connection.ConnectionClosed).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                // The client gave up: the order goes on for the next one.
+            }
+        }
 
         await next(connection).ConfigureAwait(false);
     }

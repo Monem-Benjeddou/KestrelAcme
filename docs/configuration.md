@@ -6,7 +6,8 @@
 
 | Option | Default | |
 |---|---|---|
-| `Domains` | (required) | Names on the certificate. The first is the subject. |
+| `Domains` | (required) | Names on the certificate. The first is the subject. Optional with [on-demand TLS](#on-demand-tls). |
+| `CertificatePerDomain` | `false` | A certificate for each domain instead of one for all; the handshake's server name picks it. See [several certificates](#several-certificates). |
 | `AcceptTermsOfService` | `false` | Must be `true`. |
 | `Email` | none | For expiry notices from the CA. |
 | `DirectoryUri` | Let's Encrypt production | `AcmeDirectories.LetsEncryptStaging`, or another CA. |
@@ -44,10 +45,62 @@ export it if you keep it. Both calls complete once the new certificate is served
 is forgotten on restart. A revoked certificate is still renewed after a restart, because the CA's renewal window
 (ARI) for a revoked certificate is already open.
 
+## Several certificates
+
+By default one certificate covers every domain. With `CertificatePerDomain = true`, each domain gets its own, and
+each handshake is served the one for the name the client asked for:
+
+```csharp
+builder.Services.AddKestrelAcme(o =>
+{
+    o.Domains.Add("example.com");
+    o.Domains.Add("customer-a.example.net");
+    o.CertificatePerDomain = true;
+    // ...
+});
+```
+
+Use it when the domains belong to different customers (one certificate would list them all to anyone who looks), or
+so one domain failing validation doesn't hold up the others. A handshake for a name no certificate covers, or with no
+name, gets the first domain's certificate. Moving to it orders a new certificate for each domain.
+
+With several certificates, `AcmeCertificates.Current` is the first domain's; `Get(domain)`, `RenewAsync(domain)` and
+`RevokeAsync(domain, reason)` work on the one for a given name.
+
+## On-demand TLS
+
+For apps that serve their customers' own domains, which you don't know in advance: register an
+`IOnDemandCertificatePolicy`, and a certificate is ordered during the first handshake for a name that no certificate
+covers, if the policy allows it. That handshake waits for the order, a few seconds; later ones get the certificate
+straight away.
+
+```csharp
+builder.Services.AddKestrelAcme(o =>
+{
+    o.Email = "ops@example.com";
+    o.AcceptTermsOfService = true;
+});
+builder.Services.AddSingleton<IOnDemandCertificatePolicy, CustomerDomains>();
+
+sealed class CustomerDomains(IMemoryCache cache, CustomerDb db) : IOnDemandCertificatePolicy
+{
+    public async ValueTask<bool> IsAllowedAsync(string domain, CancellationToken cancellationToken) =>
+        await cache.GetOrCreateAsync(domain, _ => db.HasVerifiedDomainAsync(domain, cancellationToken));
+}
+```
+
+Anyone can send any name in a handshake, so **allow only names you know are yours or your customers'**: each allowed
+name costs an order, and the CA's rate limits apply. The policy is asked on such handshakes, so keep it quick. It is
+asked again before each renewal; a name it no longer allows stops being renewed and served. Certificates ordered on
+demand are kept in the store, loaded on their name's first handshake after a restart, and renewed from then on. A name
+whose order failed gets the default certificate until a retry succeeds, without making handshakes wait. Wildcard
+names can't be ordered on demand. `Domains` is optional here; configured ones work as usual.
+
 ## Adding domains without a restart
 
 `Domains` follows configuration reloads: edit `appsettings.json` (or any configuration source that reloads) and the
-new certificate is ordered within seconds, while the old one keeps being served. A reload that fails validation is
+new certificate is ordered within seconds, while the old one keeps being served. With `CertificatePerDomain`, a removed
+domain's certificate stops being served and renewed. A reload that fails validation is
 logged and ignored, it doesn't stop the app. The other options take effect at the next start.
 
 ## HTTP/3

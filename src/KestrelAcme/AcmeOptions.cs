@@ -7,9 +7,17 @@ public sealed class AcmeOptions
 {
     /// <summary>
     /// The domain names the certificate covers. The first one becomes the subject. Wildcards
-    /// (<c>*.example.com</c>) need an <see cref="IDnsChallengeProvider"/>.
+    /// (<c>*.example.com</c>) need an <see cref="IDnsChallengeProvider"/>. May be empty when an
+    /// <see cref="IOnDemandCertificatePolicy"/> is registered.
     /// </summary>
     public IList<string> Domains { get; } = new List<string>();
+
+    /// <summary>
+    /// When <see langword="true"/>, each domain gets a certificate of its own instead of one certificate for all of them,
+    /// and the handshake's server name picks which one is served. Names stay private from each other, and one domain
+    /// failing validation doesn't hold up the others.
+    /// </summary>
+    public bool CertificatePerDomain { get; set; }
 
     /// <summary>Contact address the certificate authority uses for expiry and policy notices. Optional.</summary>
     public string? Email { get; set; }

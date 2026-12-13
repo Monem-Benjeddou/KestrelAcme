@@ -10,7 +10,7 @@ builder.Services.AddOpenTelemetry()
 
 | Metric | |
 |---|---|
-| `kestrelacme.certificate.time_to_expiry` | Seconds until the served certificate expires. Alert on this. |
+| `kestrelacme.certificate.time_to_expiry` | Seconds until each served certificate expires, tagged `domain` (its first name). Alert on this. |
 | `kestrelacme.issuances` | Orders, tagged `result=success\|failure`. |
 | `kestrelacme.issuance.duration` | Seconds per order. |
 

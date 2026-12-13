@@ -27,8 +27,8 @@ public sealed class KestrelHookTests : IDisposable
         options.Value.Domains.Add("example.com");
         _store = new FileSystemAcmeStore(_root);
         _selector = new CertificateSelector(options, TimeProvider.System);
-        _challenges = new ChallengeResponder(_store, new FileSystemAcmeLock(_store), options, TimeProvider.System, NullLogger<ChallengeResponder>.Instance);
-        _setup = new KestrelOptionsSetup(_selector, _challenges, NullLogger<KestrelOptionsSetup>.Instance);
+        _challenges = new ChallengeResponder(_store, new FileSystemAcmeLock(_store), new AcmeDomains(options), [], options, TimeProvider.System, NullLogger<ChallengeResponder>.Instance);
+        _setup = new KestrelOptionsSetup(_selector, _challenges, new ServiceCollection().BuildServiceProvider(), NullLogger<KestrelOptionsSetup>.Instance);
     }
 
     [Fact]
@@ -45,13 +45,35 @@ public sealed class KestrelHookTests : IDisposable
     }
 
     [Fact]
+    public void Each_handshake_gets_the_certificate_for_its_server_name()
+    {
+        var a = CertificateFactory.CreateFallback(["a.example.com"], DateTimeOffset.UtcNow);
+        var wildcard = CertificateFactory.CreateFallback(["*.b.example.com"], DateTimeOffset.UtcNow);
+        _selector.Use("a.example.com", a);
+        _selector.Use("*.b.example.com", wildcard);
+
+        Assert.Same(a, _selector.Select("A.example.com"));
+        Assert.Same(wildcard, _selector.Select("x.b.example.com"));
+        Assert.Same(a, _selector.Select("x.y.b.example.com")); // one label only: falls back to the first certificate
+        Assert.Same(a, _selector.Select(null));
+        Assert.Null(_selector.Find("other.example.com"));
+
+        var ssl = new SslServerAuthenticationOptions { ServerCertificate = _selector.Placeholder.Leaf };
+        _setup.OnAuthenticate(Connection(new ClientHello("x.b.example.com", ["h2"])), ssl);
+        Assert.Same(wildcard.Context, ssl.ServerCertificateContext);
+
+        _selector.Remove("a.example.com");
+        Assert.Same(wildcard, _selector.Current);
+    }
+
+    [Fact]
     public void UseKestrelAcme_endpoint_gets_the_current_certificate_without_a_placeholder()
     {
         var issued = CertificateFactory.CreateFallback(["example.com"], DateTimeOffset.UtcNow);
         _selector.Use(issued);
         var ssl = new SslServerAuthenticationOptions();
 
-        _setup.Serve(Connection(new ClientHello("example.com", ["h2"])), ssl);
+        _setup.Serve(Connection(new ClientHello("example.com", ["h2"])), "example.com", ssl);
 
         Assert.Same(issued.Context, ssl.ServerCertificateContext);
         Assert.Null(ssl.ApplicationProtocols); // left to Kestrel (TCP) or QUIC (h3)
@@ -88,7 +110,7 @@ public sealed class KestrelHookTests : IDisposable
     [Fact]
     public async Task Tls_alpn_validation_of_another_instances_order_gets_the_shared_challenge_certificate()
     {
-        await _challenges.PublishAsync([new SharedAnswer("tls-alpn-01", "example.com", "t.k")], default);
+        await _challenges.PublishAsync([new SharedAnswer("tls-alpn-01", "example.com", "example.com", "t.k")], default);
         var shared = await _challenges.LoadSharedTlsAlpn01Async("EXAMPLE.com", default);
         var connection = Connection(new ClientHello("EXAMPLE.com", ["acme-tls/1"]));
         connection.Features.Set(new SharedTlsAlpn01Challenge(shared!));
@@ -107,7 +129,7 @@ public sealed class KestrelHookTests : IDisposable
     [InlineData("")]
     public async Task No_shared_tls_alpn_certificate_without_a_shared_answer_or_for_odd_names(string name)
     {
-        await _challenges.PublishAsync([new SharedAnswer("tls-alpn-01", "example.com", "t.k")], default);
+        await _challenges.PublishAsync([new SharedAnswer("tls-alpn-01", "example.com", "example.com", "t.k")], default);
         Assert.Null(await _challenges.LoadSharedTlsAlpn01Async(name, default));
     }
 
@@ -132,7 +154,7 @@ public sealed class KestrelHookTests : IDisposable
     public async Task Http01_answers_known_tokens_and_passes_everything_else_on(string method, string path, int status, string body)
     {
         _challenges.AddHttp01("tok", "tok.thumb");
-        await _challenges.PublishAsync([new SharedAnswer("http-01", SharedToken, "shared.thumb")], default);
+        await _challenges.PublishAsync([new SharedAnswer("http-01", "example.com", SharedToken, "shared.thumb")], default);
         var app = new ApplicationBuilder(new ServiceCollection().BuildServiceProvider());
         new Http01ChallengeStartupFilter(_challenges, NullLogger<Http01ChallengeStartupFilter>.Instance).Configure(a => a.Run(c =>
         {
@@ -144,6 +166,7 @@ public sealed class KestrelHookTests : IDisposable
         var context = new DefaultHttpContext();
         context.Request.Method = method;
         context.Request.Path = path;
+        context.Request.Host = new HostString("example.com");
         context.Response.Body = new MemoryStream();
         await pipeline(context);
 
@@ -155,14 +178,14 @@ public sealed class KestrelHookTests : IDisposable
     [Fact]
     public async Task The_shared_tls_alpn_certificate_is_built_once_and_retired_when_the_answer_goes()
     {
-        await _challenges.PublishAsync([new SharedAnswer("tls-alpn-01", "example.com", "t.k")], default);
+        await _challenges.PublishAsync([new SharedAnswer("tls-alpn-01", "example.com", "example.com", "t.k")], default);
 
         // A flood of acme-tls/1 connections for the same name: one key generation, not one per connection.
         var loads = await Task.WhenAll(Enumerable.Range(0, 200).Select(_ => _challenges.LoadSharedTlsAlpn01Async("example.com", default)));
         Assert.All(loads, c => Assert.Same(loads[0], c));
 
         // The answer is removed; once the copy is stale, the certificate is retired and no longer served.
-        await _challenges.UnpublishAsync();
+        await _challenges.UnpublishAsync(["example.com"]);
         await Task.Delay(ChallengeResponder.MinRefreshInterval);
         Assert.Same(loads[0], await _challenges.LoadSharedTlsAlpn01Async("example.com", default)); // hit: not re-read yet
         await Task.Delay(ChallengeResponder.MaxAge);
@@ -175,18 +198,34 @@ public sealed class KestrelHookTests : IDisposable
         var reads = new CountingStore(_store);
         var options = Options.Create(new AcmeOptions());
         options.Value.Domains.Add("example.com");
-        var challenges = new ChallengeResponder(reads, new FileSystemAcmeLock(_store), options, TimeProvider.System, NullLogger<ChallengeResponder>.Instance);
+        var challenges = new ChallengeResponder(reads, new FileSystemAcmeLock(_store), new AcmeDomains(options), [], options, TimeProvider.System, NullLogger<ChallengeResponder>.Instance);
 
         // A flood of requests for tokens nobody published.
-        var flood = Enumerable.Range(0, 500).Select(i => challenges.FindHttp01Async($"made-up-token-{i:D10}-xxxxxxxx", default));
+        var flood = Enumerable.Range(0, 500).Select(i => challenges.FindHttp01Async("example.com", $"made-up-token-{i:D10}-xxxxxxxx", default));
         Assert.All(await Task.WhenAll(flood), Assert.Null);
         Assert.Equal(1, reads.Reads);
 
         // A real answer published meanwhile is found once the interval has passed, as the issuer's PublishDelay ensures.
-        await challenges.PublishAsync([new SharedAnswer("http-01", SharedToken, "shared.thumb")], default);
+        await challenges.PublishAsync([new SharedAnswer("http-01", "example.com", SharedToken, "shared.thumb")], default);
         await Task.Delay(ChallengeResponder.MinRefreshInterval);
-        Assert.Equal("shared.thumb", await challenges.FindHttp01Async(SharedToken, default));
+        Assert.Equal("shared.thumb", await challenges.FindHttp01Async("example.com", SharedToken, default));
         Assert.Equal(2, reads.Reads);
+    }
+
+    [Fact]
+    public async Task Hosts_this_app_does_not_certify_are_never_looked_up()
+    {
+        var reads = new CountingStore(_store);
+        var options = Options.Create(new AcmeOptions());
+        options.Value.Domains.Add("example.com");
+        var challenges = new ChallengeResponder(reads, new FileSystemAcmeLock(_store), new AcmeDomains(options), [], options,
+            TimeProvider.System, NullLogger<ChallengeResponder>.Instance);
+
+        // Anyone can send any Host header or server name: each must not become a store read.
+        var flood = Enumerable.Range(0, 100).Select(i => challenges.FindHttp01Async($"host{i}.evil.test", SharedToken, default));
+        Assert.All(await Task.WhenAll(flood), Assert.Null);
+        Assert.Null(await challenges.LoadSharedTlsAlpn01Async("evil.test", default));
+        Assert.Equal(0, reads.Reads);
     }
 
     [Fact]
@@ -196,10 +235,10 @@ public sealed class KestrelHookTests : IDisposable
         var options = Options.Create(new AcmeOptions());
         options.Value.Domains.Add("example.com");
         var challenges = new ChallengeResponder(reads, new UncoordinatedAcmeLock(reads, NullLogger<UncoordinatedAcmeLock>.Instance),
-            options, TimeProvider.System, NullLogger<ChallengeResponder>.Instance);
+            new AcmeDomains(options), [], options, TimeProvider.System, NullLogger<ChallengeResponder>.Instance);
 
         Assert.False(challenges.Shares);
-        Assert.Null(await challenges.FindHttp01Async(SharedToken, default));
+        Assert.Null(await challenges.FindHttp01Async("example.com", SharedToken, default));
         Assert.Null(await challenges.LoadSharedTlsAlpn01Async("example.com", default));
         Assert.Equal(0, reads.Reads);
     }

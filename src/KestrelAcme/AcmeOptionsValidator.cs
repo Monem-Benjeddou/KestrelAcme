@@ -2,10 +2,11 @@ using Microsoft.Extensions.Options;
 
 namespace KestrelAcme;
 
-internal sealed class AcmeOptionsValidator(IEnumerable<IDnsChallengeProvider> dnsProviders) : IValidateOptions<AcmeOptions>
+internal sealed class AcmeOptionsValidator(
+    IEnumerable<IDnsChallengeProvider> dnsProviders, IEnumerable<IOnDemandCertificatePolicy> onDemand) : IValidateOptions<AcmeOptions>
 {
     public AcmeOptionsValidator()
-        : this([])
+        : this([], [])
     {
     }
 
@@ -14,8 +15,8 @@ internal sealed class AcmeOptionsValidator(IEnumerable<IDnsChallengeProvider> dn
         var canUseDns = options.Challenges.HasFlag(AcmeChallengeTypes.Dns01) && dnsProviders.Any();
         var errors = new List<string>();
 
-        if (options.Domains.Count == 0)
-            errors.Add("At least one domain is required (AcmeOptions.Domains).");
+        if (options.Domains.Count == 0 && !onDemand.Any())
+            errors.Add("At least one domain is required (AcmeOptions.Domains), unless an IOnDemandCertificatePolicy is registered.");
 
         foreach (var domain in options.Domains)
         {
