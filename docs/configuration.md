@@ -62,7 +62,8 @@ builder.Services.AddKestrelAcme(o =>
 
 Use it when the domains belong to different customers (one certificate would list them all to anyone who looks), or
 so one domain failing validation doesn't hold up the others. A handshake for a name no certificate covers, or with no
-name, gets the first domain's certificate. Moving to it orders a new certificate for each domain.
+name, gets the first domain's certificate. Moving to it orders a new certificate for each domain, four at a time,
+as with every order, to stay within the CA's rate limits.
 
 With several certificates, `AcmeCertificates.Current` is the first domain's; `Get(domain)`, `RenewAsync(domain)` and
 `RevokeAsync(domain, reason)` work on the one for a given name.
