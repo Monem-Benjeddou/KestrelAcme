@@ -1,3 +1,5 @@
+using System.Security.Cryptography.X509Certificates;
+
 namespace KestrelAcme;
 
 /// <summary>Settings for obtaining and renewing certificates from an ACME certificate authority.</summary>
@@ -56,6 +58,29 @@ public sealed class AcmeOptions
 
     /// <summary>How long to wait for the certificate authority to validate challenges and issue the certificate.</summary>
     public TimeSpan IssuanceTimeout { get; set; } = TimeSpan.FromMinutes(5);
+
+    /// <summary>
+    /// Common name of the root (or topmost intermediate's issuer) whose chain to serve, when the certificate authority
+    /// offers several, such as <c>"ISRG Root X1"</c>. The CA's default chain is used when none matches. Like
+    /// certbot's <c>--preferred-chain</c>.
+    /// </summary>
+    public string? PreferredChain { get; set; }
+
+    /// <summary>
+    /// Serves <paramref name="certificate"/> until one has been issued, instead of a generated self-signed one. It
+    /// needs its private key. Like LettuceEncrypt's <c>FallbackCertificate</c>.
+    /// </summary>
+    /// <remarks>A method, not a property, so binding the options to configuration leaves it alone.</remarks>
+    public void UseFallbackCertificate(X509Certificate2 certificate)
+    {
+        ArgumentNullException.ThrowIfNull(certificate);
+        _fallbackCertificate = certificate;
+    }
+
+    // A field: the configuration binder's source generator tries to bind every property, internal ones included.
+    private X509Certificate2? _fallbackCertificate;
+
+    internal X509Certificate2? GetFallbackCertificate() => _fallbackCertificate;
 
     /// <summary>
     /// Moving from LettuceEncrypt: the folder it kept its data in, the directory passed to <c>PersistDataToDirectory</c>,

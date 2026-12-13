@@ -127,6 +127,20 @@ public class CertificateFactoryTests
         var bundle = CertificateFactory.CreateFallback(["example.com", "*.wild.example"], Now);
         Assert.Equal(expected, bundle.Matches(serverName));
     }
+    [Fact]
+    public void ChainIsFrom_matches_the_top_certificates_issuer_or_subject()
+    {
+        using var root = TestCertificates.CreateAuthority("Test Root X9");
+        using var intermediateKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        using var intermediate = new CertificateRequest("CN=Test Intermediate", intermediateKey, HashAlgorithmName.SHA256)
+            .Create(root, root.NotBefore, root.NotAfter, [1, 2, 3]);
+        var pem = intermediate.ExportCertificatePem();
+
+        Assert.True(CertificateFactory.ChainIsFrom(pem, "test root x9"));
+        Assert.True(CertificateFactory.ChainIsFrom(pem, "Test Intermediate"));
+        Assert.False(CertificateFactory.ChainIsFrom(pem, "Other Root"));
+        Assert.False(CertificateFactory.ChainIsFrom("", "Test Root X9"));
+    }
 }
 
 internal static class TestCertificates

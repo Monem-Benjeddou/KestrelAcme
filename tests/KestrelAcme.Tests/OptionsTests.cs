@@ -86,6 +86,33 @@ public class OptionsTests
     }
 
     [Fact]
+    public void Fallback_certificate_must_have_its_private_key()
+    {
+        using var withKey = KestrelAcme.Certificates.CertificateFactory.CreateFallback(["example.com"], DateTimeOffset.UtcNow);
+        var options = Valid();
+        options.UseFallbackCertificate(withKey.Leaf);
+        Assert.True(new AcmeOptionsValidator().Validate(null, options).Succeeded);
+
+        using var publicOnly = System.Security.Cryptography.X509Certificates.X509Certificate2.CreateFromPem(withKey.Leaf.ExportCertificatePem());
+        options.UseFallbackCertificate(publicOnly);
+        Assert.True(new AcmeOptionsValidator().Validate(null, options).Failed);
+    }
+
+    [Fact]
+    public void Fallback_certificate_is_served_until_one_is_issued()
+    {
+        using var fallback = KestrelAcme.Certificates.CertificateFactory.CreateFallback(["fallback.example.com"], DateTimeOffset.UtcNow);
+        var options = Valid();
+        options.UseFallbackCertificate(fallback.Leaf);
+
+        var selector = new KestrelAcme.Hosting.CertificateSelector(Options.Create(options), TimeProvider.System);
+
+        Assert.True(selector.Current.IsFallback);
+        Assert.Equal(fallback.Leaf.Thumbprint, selector.Current.Leaf.Thumbprint);
+        Assert.True(selector.IsPlaceholder(fallback.Leaf));
+    }
+
+    [Fact]
     public void Domains_are_lower_cased_converted_to_punycode_and_deduplicated()
     {
         var services = new ServiceCollection()

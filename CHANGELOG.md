@@ -14,6 +14,17 @@ For people moving from LettuceEncrypt:
   refused by the CA as `unauthorized`, which was taken for an account problem and retried forever. The order is
   now placed again without `replaces`.
 
+Features other ACME clients have:
+
+- **Renew and revoke from code.** `AcmeCertificates` (from dependency injection) has `RenewAsync()`, like certbot's
+  `--force-renewal`, and `RevokeAsync(reason)`, which revokes the certificate and orders a new one.
+- **`AcmeCertificates.Changed`**, raised on every instance when a new certificate starts being served, to copy it
+  elsewhere (a deploy hook, in certbot's terms). `Current` is the served certificate.
+- **`PreferredChain`** serves the chain to the named root when the CA offers several, like certbot's
+  `--preferred-chain`.
+- **`UseFallbackCertificate(cert)`** serves your certificate until the first one is issued, like LettuceEncrypt's
+  `FallbackCertificate`.
+
 ## [0.2.2]
 
 Fixes from a security review. Nothing let an anonymous client obtain a certificate or read keys; these close

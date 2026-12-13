@@ -18,8 +18,31 @@
 | `StoragePath` | `<LocalApplicationData>/KestrelAcme` | Where the account key and certificates live. |
 | `ExternalAccountBinding` | none | `new("key-id", "hmac-key")` for CAs that need it. |
 | `IssuanceTimeout` | 5 minutes | Per order. |
+| `PreferredChain` | CA default | Common name of the root to chain to when the CA offers several, e.g. `"ISRG Root X1"`. |
+| `UseFallbackCertificate(cert)` | self-signed | A certificate (with its private key) to serve until the first one is issued. A method, so configuration binding skips it. |
 | `ImportLettuceEncryptFrom` | none | Moving from LettuceEncrypt: see [the migration guide](migrating-from-lettuceencrypt.md). |
 | `LettuceEncryptPfxPassword` | none | The `pfxPassword` given to LettuceEncrypt's `PersistDataToDirectory`. |
+
+## Renewing, revoking and following the certificate
+
+`AcmeCertificates`, from dependency injection, is the certificate being served:
+
+```csharp
+var certificates = app.Services.GetRequiredService<AcmeCertificates>();
+
+// Copy each new certificate somewhere else, such as a load balancer. Raised on every instance, including those
+// that picked it up from the shared store.
+certificates.Changed += certificate => PushToLoadBalancer(certificate.Export(X509ContentType.Pkcs12));
+
+await certificates.RenewAsync();      // order a new one now, whatever the renewal window says
+await certificates.RevokeAsync(AcmeRevocationReason.KeyCompromise); // revoke it, then order a new one
+```
+
+`Current` is `null` until a certificate is issued. A certificate is disposed a few minutes after it is replaced, so
+export it if you keep it. Both calls complete once the new certificate is served, and throw if the first attempt fails
+(attempts go on with backoff). On several instances, one of them orders and the others pick it up. A request to renew
+is forgotten on restart. A revoked certificate is still renewed after a restart, because the CA's renewal window
+(ARI) for a revoked certificate is already open.
 
 ## Adding domains without a restart
 

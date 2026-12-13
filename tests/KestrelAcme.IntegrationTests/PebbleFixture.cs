@@ -92,11 +92,19 @@ public sealed class PebbleFixture : IAsyncLifetime
     };
 
     /// <summary>The root that signs issued certificates. Pebble makes a new one on every start.</summary>
-    public async Task<X509Certificate2> GetIssuingRootAsync()
+    public async Task<X509Certificate2> GetIssuingRootAsync(int alternate = 0)
     {
         using var http = CreateHttpClient();
-        var pem = await http.GetStringAsync(new Uri(Management, "roots/0"));
+        var pem = await http.GetStringAsync(new Uri(Management, $"roots/{alternate}"));
         return X509Certificate2.CreateFromPem(pem);
+    }
+
+    /// <summary>"Valid" or "Revoked", from Pebble's management API.</summary>
+    public async Task<string> GetCertificateStatusAsync(string serialHex)
+    {
+        using var http = CreateHttpClient();
+        var json = await http.GetStringAsync(new Uri(Management, "cert-status-by-serial/" + serialHex.ToLowerInvariant().TrimStart('0')));
+        return System.Text.Json.JsonDocument.Parse(json).RootElement.GetProperty("Status").GetString()!;
     }
 
     /// <summary>Overrides Pebble's ARI answer for a certificate (management API).</summary>
@@ -119,6 +127,7 @@ public sealed class PebbleFixture : IAsyncLifetime
         foreach (var argument in arguments)
             start.ArgumentList.Add(argument);
         start.Environment["PEBBLE_VA_NOSLEEP"] = "1";
+        start.Environment["PEBBLE_ALTERNATE_ROOTS"] = "1"; // a second chain, for AcmeOptions.PreferredChain
 
         var process = Process.Start(start)!;
         process.OutputDataReceived += (_, e) => { lock (_output) _output.AppendLine(e.Data); };

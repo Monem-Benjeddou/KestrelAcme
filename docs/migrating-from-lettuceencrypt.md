@@ -35,8 +35,8 @@ The last line goes away: KestrelAcme plugs into Kestrel by itself.
 | `AllowedChallengeTypes` | `Challenges` |
 | `RenewDaysInAdvance` | `RenewBefore`, or nothing: the CA's renewal window (ARI) is used |
 | `RenewalCheckPeriod` | Nothing: checks are scheduled from the renewal time |
-| `FallbackCertificate` | Nothing: a self-signed placeholder is served until the first certificate |
-| `AdditionalIssuers` | Nothing: chains are taken as the CA sends them |
+| `FallbackCertificate` | `UseFallbackCertificate(cert)` |
+| `AdditionalIssuers` | Not needed: the CA's chain is sent as is. To pick another chain the CA offers, `PreferredChain` |
 | `PersistDataToDirectory(dir, password)` | `StoragePath = dir` (KestrelAcme's own layout) |
 | `PersistCertificatesToAzureKeyVault`, `ICertificateRepository`, `ICertificateSource` | `IAcmeStore` ([Storage](storage-and-scaling.md#storage)) |
 | `IHttpChallengeResponseStore` (several servers) | Built in ([Several instances](storage-and-scaling.md#several-instances)) |

@@ -219,9 +219,30 @@ internal sealed class AcmeCertificateIssuer(
                 current = await PollOrderAsync(client, orderUrl, AcmeStatus.Valid, cancellationToken).ConfigureAwait(false);
 
             var certificateUrl = current.Certificate ?? throw new AcmeException("The order is valid but has no certificate URL.");
-            var pem = await client.DownloadCertificateAsync(certificateUrl, cancellationToken).ConfigureAwait(false);
+            var pem = await DownloadPreferredChainAsync(client, certificateUrl, cancellationToken).ConfigureAwait(false);
             return CertificateFactory.FromPemChain(pem, key);
         }
+    }
+
+    /// <summary>
+    /// The certificate with the chain whose top issuer is <see cref="AcmeOptions.PreferredChain"/>, like certbot's
+    /// <c>--preferred-chain</c>; the CA's default chain when none matches.
+    /// </summary>
+    private async Task<string> DownloadPreferredChainAsync(AcmeClient client, Uri certificateUrl, CancellationToken cancellationToken)
+    {
+        var (pem, alternates) = await client.DownloadCertificateAsync(certificateUrl, cancellationToken).ConfigureAwait(false);
+        if (Options.PreferredChain is not { } preferred || CertificateFactory.ChainIsFrom(pem, preferred))
+            return pem;
+
+        foreach (var url in alternates)
+        {
+            var (alternate, _) = await client.DownloadCertificateAsync(url, cancellationToken).ConfigureAwait(false);
+            if (CertificateFactory.ChainIsFrom(alternate, preferred))
+                return alternate;
+        }
+
+        Log.PreferredChainNotOffered(logger, preferred);
+        return pem;
     }
 
     private sealed record PendingChallenge(Uri AuthorizationUrl, string Domain, AcmeChallenge Challenge);

@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using System.Text.Json.Serialization.Metadata;
 using KestrelAcme.Diagnostics;
 using Microsoft.Extensions.Logging;
@@ -16,6 +17,7 @@ internal sealed class AcmeClient
 {
     private const int MaxBadNonceRetries = 5;
     private static readonly MediaTypeHeaderValue JoseJson = new("application/jose+json");
+    private static readonly Regex AlternateLink = new("""<([^>]+)>\s*;[^,]*rel="?alternate"?""", RegexOptions.IgnoreCase);
 
     private readonly Func<HttpClient> _createHttp;
     private readonly Uri _directoryUri;
@@ -115,11 +117,37 @@ internal sealed class AcmeClient
             useKid: true,
             cancellationToken);
 
-    /// <summary>Downloads the issued certificate and its chain as PEM.</summary>
-    public async Task<string> DownloadCertificateAsync(Uri url, CancellationToken cancellationToken)
+    /// <summary>
+    /// Downloads the issued certificate and its chain as PEM, with the URLs of the same certificate under other
+    /// chains the CA offers (RFC 8555 §7.4.2: <c>Link: &lt;url&gt;;rel="alternate"</c>).
+    /// </summary>
+    public async Task<(string Pem, IReadOnlyList<Uri> Alternates)> DownloadCertificateAsync(Uri url, CancellationToken cancellationToken)
     {
         using var response = await SendSignedAsync(url, [], useKid: true, cancellationToken).ConfigureAwait(false);
-        return await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+        var pem = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+        var alternates = new List<Uri>();
+        if (response.Headers.TryGetValues("Link", out var links))
+        {
+            foreach (var link in links)
+            {
+                foreach (Match match in AlternateLink.Matches(link))
+                {
+                    if (Uri.TryCreate(url, match.Groups[1].Value, out var alternate) && alternate.Scheme == Uri.UriSchemeHttps)
+                        alternates.Add(alternate);
+                }
+            }
+        }
+        return (pem, alternates);
+    }
+
+    /// <summary>Revokes a certificate this account was issued (RFC 8555 §7.6).</summary>
+    public async Task RevokeAsync(byte[] certificateDer, int reason, CancellationToken cancellationToken)
+    {
+        var directory = await GetDirectoryAsync(cancellationToken).ConfigureAwait(false);
+        var url = directory.RevokeCert ?? throw new AcmeException("The certificate authority does not support revocation.");
+        var request = new RevokeRequest { Certificate = Base64Url.Encode(certificateDer), Reason = reason == 0 ? null : reason };
+        using var response = await SendSignedAsync(
+            FromCa(url), Serialize(request, AcmeJsonContext.Default.RevokeRequest), useKid: true, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>

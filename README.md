@@ -35,6 +35,7 @@ the library most people used, was archived in 2025, and certificate lifetimes ke
 - **Add domains without a restart** by editing configuration.
 - **Several replicas, one certificate:** on a shared volume or in Kubernetes, with no extra setup.
 - **Keeps your LettuceEncrypt certificate and account** when you switch.
+- **In your hands:** renew or revoke from code, a `Changed` event for every new certificate, a preferred chain, your own fallback certificate.
 - **Observable:** logs, OpenTelemetry metrics and traces, and a health check.
 - **No dependencies** beyond ASP.NET Core. Trimming and Native AOT compatible. .NET 8 and .NET 10.
 
