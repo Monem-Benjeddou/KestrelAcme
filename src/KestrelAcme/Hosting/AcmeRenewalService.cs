@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using KestrelAcme.Diagnostics;
 using KestrelAcme.Storage;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -21,7 +22,7 @@ internal sealed class AcmeRenewalService(
     AcmeMetrics metrics,
     IHostApplicationLifetime lifetime,
     IOptions<AcmeOptions> options,
-    IEnumerable<IOnDemandCertificatePolicy> onDemandPolicies,
+    IServiceProvider services,
     TimeProvider time,
     ILogger<AcmeRenewalService> logger) : BackgroundService, IHostedLifecycleService
 {
@@ -31,7 +32,8 @@ internal sealed class AcmeRenewalService(
     /// <summary>How soon saving an issued certificate is retried after the store failed to take it.</summary>
     internal static readonly TimeSpan UnsavedRetry = TimeSpan.FromMinutes(1);
 
-    private readonly IOnDemandCertificatePolicy? _policy = onDemandPolicies.LastOrDefault();
+    // Resolved on first use: a policy may depend on AcmeCertificates, which depends on this service.
+    private readonly Lazy<IOnDemandCertificatePolicy?> _onDemand = new(() => services.GetServices<IOnDemandCertificatePolicy>().LastOrDefault());
     private readonly ConcurrentDictionary<string, ManagedCertificate> _managed = new(StringComparer.OrdinalIgnoreCase);
     private readonly object _gate = new();
 
@@ -49,7 +51,7 @@ internal sealed class AcmeRenewalService(
     internal ILogger Logger => logger;
 
     /// <summary>Whether certificates are ordered for unknown names during handshakes.</summary>
-    public bool OnDemandEnabled => _policy is not null;
+    public bool OnDemandEnabled => _onDemand.Value is not null;
 
     /// <summary>
     /// The certificate managed for <paramref name="domain"/>: its own, or the shared one that covers it. Without a domain,
@@ -143,7 +145,7 @@ internal sealed class AcmeRenewalService(
     /// </summary>
     public async Task EnsureOnDemandAsync(string serverName, CancellationToken cancellationToken)
     {
-        if (_policy is null || !_running)
+        if (_onDemand.Value is null || !_running)
             return;
 
         var domain = serverName.ToLowerInvariant();
@@ -171,11 +173,11 @@ internal sealed class AcmeRenewalService(
     /// <summary>Asks the on-demand policy. A policy that throws allows nothing.</summary>
     internal async ValueTask<bool> IsAllowedOnDemandAsync(string domain, CancellationToken cancellationToken)
     {
-        if (_policy is null)
+        if (_onDemand.Value is not { } policy)
             return false;
         try
         {
-            if (await _policy.IsAllowedAsync(domain, cancellationToken).ConfigureAwait(false))
+            if (await policy.IsAllowedAsync(domain, cancellationToken).ConfigureAwait(false))
                 return true;
             Log.OnDemandRefused(logger, domain);
             return false;
