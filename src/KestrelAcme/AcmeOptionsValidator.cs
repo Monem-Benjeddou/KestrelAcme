@@ -27,7 +27,16 @@ internal sealed class AcmeOptionsValidator(bool hasDnsProvider, bool hasOnDemand
 
         foreach (var domain in options.Domains)
         {
-            if (!IsValidDomain(domain))
+            if (IpAddresses.Is(domain))
+            {
+                // RFC 8738 §7: an address can't be validated through DNS.
+                if ((options.Challenges & (AcmeChallengeTypes.Http01 | AcmeChallengeTypes.TlsAlpn01)) == 0)
+                    errors.Add($"'{domain}': an IP address can only be validated with HTTP-01 or TLS-ALPN-01.");
+                else if (IsLetsEncrypt(options.DirectoryUri) && options.Profile != "shortlived")
+                    errors.Add($"'{domain}': Let's Encrypt only issues IP address certificates with the \"shortlived\" "
+                        + "profile. Set AcmeOptions.Profile = \"shortlived\".");
+            }
+            else if (!IsValidDomain(domain))
                 errors.Add($"'{domain}' is not a valid domain name.");
             else if (domain.StartsWith("*.", StringComparison.Ordinal) && !canUseDns)
                 errors.Add($"'{domain}': wildcard names can only be validated with DNS-01. Register an IDnsChallengeProvider "
@@ -69,6 +78,9 @@ internal sealed class AcmeOptionsValidator(bool hasDnsProvider, bool hasOnDemand
 
         return errors.Count == 0 ? ValidateOptionsResult.Success : ValidateOptionsResult.Fail(errors);
     }
+
+    private static bool IsLetsEncrypt(Uri directory) =>
+        directory.IsAbsoluteUri && directory.Host.EndsWith(".api.letsencrypt.org", StringComparison.OrdinalIgnoreCase);
 
     internal static bool IsValidDomain(string domain)
     {

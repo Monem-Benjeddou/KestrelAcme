@@ -192,6 +192,7 @@ public sealed class StorageTests : IDisposable
     [Theory]
     [InlineData("example.com", "example.com")]
     [InlineData("*.example.com", "_wildcard.example.com")] // '*' is not allowed in Windows file names
+    [InlineData("2001:db8::1", "2001_db8__1")] // nor ':'
     public void Certificate_file_names_are_valid_on_every_os(string domain, string expected)
     {
         Assert.Equal(expected, AcmeCertificateIssuer.FileName(domain));

@@ -26,6 +26,33 @@ public class CertificateFactoryTests
     }
 
     [Fact]
+    public void Signing_request_puts_addresses_in_ip_entries_and_never_in_the_subject()
+    {
+        var (csr, key) = CertificateFactory.CreateSigningRequest(["192.0.2.1", "example.com", "2001:db8::1"], CertificateKeyAlgorithm.EcdsaP256);
+        using var _ = key;
+
+        var request = CertificateRequest.LoadSigningRequest(csr, HashAlgorithmName.SHA256, CertificateRequestLoadOptions.UnsafeLoadCertificateExtensions);
+
+        Assert.Equal("CN=example.com", request.SubjectName.Name);
+        var san = Assert.Single(request.CertificateExtensions.OfType<X509SubjectAlternativeNameExtension>());
+        Assert.Equal(["example.com"], san.EnumerateDnsNames());
+        Assert.Equal(["192.0.2.1", "2001:db8::1"], san.EnumerateIPAddresses().Select(a => a.ToString()));
+
+        var (onlyAddress, key2) = CertificateFactory.CreateSigningRequest(["192.0.2.1"], CertificateKeyAlgorithm.EcdsaP256);
+        using var __ = key2;
+        Assert.Equal("", CertificateRequest.LoadSigningRequest(onlyAddress, HashAlgorithmName.SHA256).SubjectName.Name);
+    }
+
+    [Fact]
+    public void Tls_alpn_challenge_certificate_for_an_address_names_it_in_an_ip_entry()
+    {
+        var bundle = CertificateFactory.CreateTlsAlpnChallenge("192.0.2.1", "token.thumbprint", Now);
+        var san = Assert.Single(bundle.Leaf.Extensions.OfType<X509SubjectAlternativeNameExtension>());
+        Assert.Empty(san.EnumerateDnsNames());
+        Assert.Equal(["192.0.2.1"], bundle.DnsNames);
+    }
+
+    [Fact]
     public void Tls_alpn_challenge_certificate_carries_the_key_authorization_digest()
     {
         var bundle = CertificateFactory.CreateTlsAlpnChallenge("example.com", "token.thumbprint", Now);

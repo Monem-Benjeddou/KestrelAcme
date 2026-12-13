@@ -23,7 +23,8 @@ public class OptionsTests
     [InlineData("")]
     [InlineData("not a domain")]
     [InlineData("example.com.")]
-    [InlineData("1.2.3.4")]
+    [InlineData("1.2.3.4")] // Let's Encrypt without the shortlived profile
+    [InlineData("1.2.3.4%eth0")]
     [InlineData("*.example.com")] // no DNS provider registered
     public void Rejects_unusable_domains(string domain)
     {
@@ -42,6 +43,56 @@ public class OptionsTests
 
         options.Challenges = AcmeChallengeTypes.Http01 | AcmeChallengeTypes.TlsAlpn01;
         Assert.True(new AcmeOptionsValidator(hasDnsProvider: true, hasOnDemandPolicy: false).Validate(null, options).Failed);
+    }
+
+    [Fact]
+    public void Ip_addresses_need_http01_or_tls_alpn01_and_lets_encrypt_needs_the_shortlived_profile()
+    {
+        var options = Valid();
+        options.Domains.Add("192.0.2.1");
+        options.Domains.Add("2001:db8::1");
+        options.Profile = "shortlived";
+        Assert.True(new AcmeOptionsValidator().Validate(null, options).Succeeded);
+
+        options.Profile = null;
+        Assert.True(new AcmeOptionsValidator().Validate(null, options).Failed);
+
+        options.DirectoryUri = new Uri("https://ca.example/directory");
+        Assert.True(new AcmeOptionsValidator().Validate(null, options).Succeeded);
+
+        options.Challenges = AcmeChallengeTypes.Dns01;
+        Assert.True(new AcmeOptionsValidator(hasDnsProvider: true, hasOnDemandPolicy: false).Validate(null, options).Failed);
+    }
+
+    [Theory]
+    [InlineData(" 192.0.2.1 ", "192.0.2.1")]
+    [InlineData("2001:DB8:0:0::1", "2001:db8::1")]
+    [InlineData("[2001:db8::1]", "2001:db8::1")]
+    [InlineData("::ffff:192.0.2.1", "192.0.2.1")]
+    public void Ip_addresses_are_normalized(string configured, string expected)
+    {
+        Assert.Equal(expected, AcmeOptionsNormalizer.Normalize(configured));
+    }
+
+    [Theory]
+    [InlineData("1.0.0.127.in-addr.arpa", "127.0.0.1")]
+    [InlineData("1.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.8.b.d.0.1.0.0.2.ip6.arpa", "2001:db8::1")]
+    [InlineData("example.com", null)]
+    [InlineData("1.0.127.in-addr.arpa", null)]
+    [InlineData("300.0.0.127.in-addr.arpa", null)]
+    public void Reverse_names_map_back_to_addresses(string serverName, string? expected)
+    {
+        Assert.Equal(expected, IpAddresses.FromReverseName(serverName));
+    }
+
+    [Theory]
+    [InlineData("1")]          // IPAddress.TryParse reads it as 0.0.0.1
+    [InlineData("1.2.3")]
+    [InlineData("example.com")]
+    [InlineData("fe80::1%eth0")]
+    public void Only_full_addresses_are_addresses(string text)
+    {
+        Assert.False(IpAddresses.Is(text));
     }
 
     private sealed class NoDns : IDnsChallengeProvider

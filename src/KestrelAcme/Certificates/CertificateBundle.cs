@@ -26,6 +26,7 @@ internal sealed class CertificateBundle : IDisposable
     public X509Certificate2 Leaf { get; }
     public X509Certificate2Collection Intermediates { get; }
     public SslStreamCertificateContext Context { get; }
+    /// <summary>The DNS names and IP addresses covered.</summary>
     public IReadOnlyList<string> DnsNames { get; }
 
     /// <summary>True for the self-signed certificate served until a real one has been issued.</summary>
