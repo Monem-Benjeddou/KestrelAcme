@@ -61,7 +61,7 @@ public class OptionsTests
         Assert.True(new AcmeOptionsValidator().Validate(null, options).Succeeded);
 
         options.Challenges = AcmeChallengeTypes.Dns01;
-        Assert.True(new AcmeOptionsValidator([new NoDns()], []).Validate(null, options).Failed);
+        Assert.True(new AcmeOptionsValidator(hasDnsProvider: true, hasOnDemandPolicy: false).Validate(null, options).Failed);
     }
 
     [Theory]
