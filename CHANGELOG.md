@@ -24,6 +24,14 @@ Features other ACME clients have:
   `--preferred-chain`.
 - **`UseFallbackCertificate(cert)`** serves your certificate until the first one is issued, like LettuceEncrypt's
   `FallbackCertificate`.
+- **`CertificatePerDomain`** gives each domain its own certificate, picked by the handshake's server name.
+- **On-demand TLS**, like Caddy's: register an `IOnDemandCertificatePolicy` and a certificate is ordered during the
+  first handshake for a name it allows. `Domains` may then be empty.
+- `AcmeCertificates.Get(domain)`, `RenewAsync(domain)` and `RevokeAsync(domain, reason)` for one certificate among
+  several. The health check reports the certificate closest to expiry; the expiry metric has one value per
+  certificate, tagged `domain`.
+- Challenge answers shared between instances are stored per domain (`challenges/<ca>/<domain>.txt`), so two
+  certificates ordered at once don't overwrite each other's.
 
 ## [0.2.2]
 

@@ -38,10 +38,10 @@ public class OptionsTests
         var options = Valid();
         options.Domains.Add("*.example.com");
 
-        Assert.True(new AcmeOptionsValidator([new NoDns()]).Validate(null, options).Succeeded);
+        Assert.True(new AcmeOptionsValidator([new NoDns()], []).Validate(null, options).Succeeded);
 
         options.Challenges = AcmeChallengeTypes.Http01 | AcmeChallengeTypes.TlsAlpn01;
-        Assert.True(new AcmeOptionsValidator([new NoDns()]).Validate(null, options).Failed);
+        Assert.True(new AcmeOptionsValidator([new NoDns()], []).Validate(null, options).Failed);
     }
 
     private sealed class NoDns : IDnsChallengeProvider

@@ -20,7 +20,7 @@ internal sealed class Http01ChallengeStartupFilter(ChallengeResponder challenges
             if (HttpMethods.IsGet(request.Method)
                 && request.Path.StartsWithSegments(ChallengeResponder.Http01PathPrefix.TrimEnd('/'), out var rest)
                 && rest.Value is { Length: > 1 } tokenPath
-                && await challenges.FindHttp01Async(tokenPath[1..], context.RequestAborted).ConfigureAwait(false) is { } keyAuthorization)
+                && await challenges.FindHttp01Async(request.Host.Host, tokenPath[1..], context.RequestAborted).ConfigureAwait(false) is { } keyAuthorization)
             {
                 Log.Http01ChallengeServed(logger, request.Host.Host);
                 context.Response.ContentType = "application/octet-stream";

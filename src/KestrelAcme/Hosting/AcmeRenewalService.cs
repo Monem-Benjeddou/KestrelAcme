@@ -1,6 +1,5 @@
-using KestrelAcme.Certificates;
+using System.Collections.Concurrent;
 using KestrelAcme.Diagnostics;
-using KestrelAcme.Protocol;
 using KestrelAcme.Storage;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -9,13 +8,10 @@ using Microsoft.Extensions.Options;
 namespace KestrelAcme.Hosting;
 
 /// <summary>
-/// Loads the stored certificate before Kestrel starts, then keeps it valid: issues one if there is none,
-/// and renews it when the CA's renewal window (or the configured margin) is reached.
+/// Keeps every certificate valid: one <see cref="ManagedCertificate"/> for the configured domains (or one per domain,
+/// with <see cref="AcmeOptions.CertificatePerDomain"/>), plus one per name ordered on demand. Stored certificates are
+/// loaded before Kestrel starts; orders wait until it listens.
 /// </summary>
-/// <remarks>
-/// Instances sharing a store take turns through <see cref="IAcmeLock"/>: one orders, the others wait and pick up
-/// the certificate it stores.
-/// </remarks>
 internal sealed class AcmeRenewalService(
     AcmeCertificateIssuer issuer,
     AcmeDomains liveDomains,
@@ -25,154 +21,170 @@ internal sealed class AcmeRenewalService(
     AcmeMetrics metrics,
     IHostApplicationLifetime lifetime,
     IOptions<AcmeOptions> options,
+    IEnumerable<IOnDemandCertificatePolicy> onDemandPolicies,
     TimeProvider time,
     ILogger<AcmeRenewalService> logger) : BackgroundService, IHostedLifecycleService
 {
-    private static readonly TimeSpan SaveTimeout = TimeSpan.FromSeconds(30);
-
     /// <summary>How soon an instance that found the lock taken looks again, for the certificate or the lock.</summary>
     internal static readonly TimeSpan LockedRetry = TimeSpan.FromSeconds(30);
 
     /// <summary>How soon saving an issued certificate is retried after the store failed to take it.</summary>
     internal static readonly TimeSpan UnsavedRetry = TimeSpan.FromMinutes(1);
 
-    private readonly SemaphoreSlim _wake = new(0, 1);
+    private readonly IOnDemandCertificatePolicy? _policy = onDemandPolicies.LastOrDefault();
+    private readonly ConcurrentDictionary<string, ManagedCertificate> _managed = new(StringComparer.OrdinalIgnoreCase);
+    private readonly object _gate = new();
 
-    // Picked once per certificate, so the moment inside the CA's window doesn't move every time we look.
-    private double _windowPosition = Random.Shared.NextDouble();
+    // Set once Kestrel listens: loops started before then couldn't answer HTTP-01 or TLS-ALPN-01.
+    private CancellationToken _stopping;
+    private volatile bool _running;
 
-    // An issued certificate the store failed to save, and its store key; saving is retried on every check.
-    private CertificateBundle? _unsaved;
-    private string? _unsavedKey;
+    internal CertificateSelector Selector => selector;
+    internal AcmeCertificateIssuer Issuer => issuer;
+    internal IAcmeStore Store => store;
+    internal IAcmeLock Lock => renewalLock;
+    internal AcmeMetrics Metrics => metrics;
+    internal AcmeOptions Options => options.Value;
+    internal TimeProvider Time => time;
+    internal ILogger Logger => logger;
 
-    // Taken when an order is due and kept until one succeeds, through retries: other instances must neither order
-    // the same certificate nor multiply failed attempts (and the CA's rate limits) while this one backs off.
-    private IAsyncDisposable? _lock;
-
-    // RenewNowAsync: the thumbprint of the certificate to replace regardless of its renewal window, and who waits.
-    private readonly object _renewNowGate = new();
-    private string? _replaceNow;
-    private TaskCompletionSource? _renewNowWaiter;
-
-    private AcmeOptions Options => options.Value;
+    /// <summary>Whether certificates are ordered for unknown names during handshakes.</summary>
+    public bool OnDemandEnabled => _policy is not null;
 
     /// <summary>
-    /// Orders a new certificate now, whatever the renewal window says. Completes once one other than
-    /// <paramref name="toReplace"/> is served (from this instance or another one), or fails with the first failed attempt;
-    /// attempts go on with backoff either way.
+    /// The certificate managed for <paramref name="domain"/>: its own, or the shared one that covers it. Without a domain,
+    /// the first configured one. Null if none is.
     /// </summary>
-    public Task RenewNowAsync(CertificateBundle toReplace, CancellationToken cancellationToken)
+    public ManagedCertificate? Find(string? domain)
     {
-        TaskCompletionSource waiter;
-        lock (_renewNowGate)
-        {
-            _replaceNow = toReplace.Leaf.Thumbprint;
-            waiter = _renewNowWaiter ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        }
-        Log.RenewalRequested(logger);
-        RequestCheck();
-        return waiter.Task.WaitAsync(cancellationToken);
+        if (domain is null)
+            return _managed.Values.Where(m => !m.OnDemand).OrderBy(m => IndexOf(m.Id)).FirstOrDefault()
+                ?? _managed.Values.FirstOrDefault();
+        domain = AcmeOptionsNormalizer.Normalize(domain);
+        return _managed.TryGetValue(domain, out var own) ? own
+            : _managed.TryGetValue(CertificateSelector.DefaultId, out var shared) && shared.Domains.Contains(domain) ? shared
+            : null;
     }
 
-    /// <summary>Settles RenewNowAsync: done once the certificate it asked to replace is no longer served.</summary>
-    private void SettleRenewNow(Exception? failure)
-    {
-        TaskCompletionSource? waiter;
-        lock (_renewNowGate)
-        {
-            if (_replaceNow is null)
-                return;
-            if (failure is null && selector.Current.Leaf.Thumbprint == _replaceNow)
-                return;
-            if (failure is null)
-                _replaceNow = null;
-            waiter = _renewNowWaiter;
-            _renewNowWaiter = null;
-        }
-        if (failure is null)
-            waiter?.TrySetResult();
-        else
-            waiter?.TrySetException(failure);
-    }
-
-    /// <summary>Makes the service look at the certificate now instead of at the next scheduled check.</summary>
+    /// <summary>Makes every certificate's loop look now instead of at its next scheduled check.</summary>
     public void RequestCheck()
     {
-        try
+        foreach (var managed in _managed.Values)
+            managed.RequestCheck();
+    }
+
+    private int IndexOf(string id) => id == CertificateSelector.DefaultId ? -1 : IndexOfDomain(id);
+
+    private int IndexOfDomain(string domain)
+    {
+        var index = liveDomains.Current.ToList().IndexOf(domain);
+        return index < 0 ? int.MaxValue : index;
+    }
+
+    /// <summary>Runs before any hosted service starts (Kestrel included), so the first handshake gets the stored certificates.</summary>
+    public async Task StartingAsync(CancellationToken cancellationToken)
+    {
+        liveDomains.Changed += Reconcile;
+        foreach (var (id, domains) in Configured())
         {
-            _wake.Release();
-        }
-        catch (SemaphoreFullException)
-        {
-            // A check is already requested.
+            var managed = _managed.GetOrAdd(id, _ => new ManagedCertificate(id, domains, onDemand: false, this));
+            await managed.LoadStoredAsync(startup: true, managed.Domains, cancellationToken).ConfigureAwait(false);
         }
     }
 
-    /// <summary>Runs before any hosted service starts (Kestrel included), so the first handshake gets the stored certificate.</summary>
-    public Task StartingAsync(CancellationToken cancellationToken)
+    /// <summary>The configured certificates: their ids and domains.</summary>
+    private IEnumerable<(string Id, Func<IReadOnlyList<string>> Domains)> Configured()
     {
-        liveDomains.Changed += RequestCheck;
-        return LoadStoredAsync(startup: true, liveDomains.Current, cancellationToken);
+        var domains = liveDomains.Current;
+        if (!Options.CertificatePerDomain)
+            return domains.Count == 0 ? [] : [(CertificateSelector.DefaultId, () => liveDomains.Current)];
+        return domains.Select(d => (d, (Func<IReadOnlyList<string>>)(() => [d])));
+    }
+
+    /// <summary>After a configuration reload: starts certificates for new domains, stops those for removed ones.</summary>
+    private void Reconcile()
+    {
+        lock (_gate)
+        {
+            var wanted = Configured().ToDictionary(c => c.Id, c => c.Domains, StringComparer.OrdinalIgnoreCase);
+            foreach (var managed in _managed.Values.Where(m => !m.OnDemand && !wanted.ContainsKey(m.Id)).ToList())
+                Drop(managed);
+            foreach (var (id, domains) in wanted)
+            {
+                if (_managed.TryGetValue(id, out var existing))
+                {
+                    existing.RequestCheck(); // the shared certificate's names may have changed
+                    continue;
+                }
+                var managed = new ManagedCertificate(id, domains, onDemand: false, this);
+                _managed[id] = managed;
+                if (_running)
+                    managed.Start(_stopping);
+            }
+        }
+    }
+
+    /// <summary>Stops managing and serving a certificate.</summary>
+    internal void Drop(ManagedCertificate managed)
+    {
+        lock (_gate)
+        {
+            if (!_managed.TryRemove(new KeyValuePair<string, ManagedCertificate>(managed.Id, managed)))
+                return;
+            managed.Stop();
+            selector.Remove(managed.Id);
+        }
+        Log.CertificateDropped(logger, string.Join(", ", managed.Domains));
     }
 
     /// <summary>
-    /// Serves the stored certificate if it is newer than the one being served: at startup, and after another
-    /// instance renewed. Returns whether it did.
+    /// During a handshake for a name no certificate covers: if the on-demand policy allows the name, orders a certificate
+    /// for it and waits until it is served (or the order fails).
     /// </summary>
-    private async Task<bool> LoadStoredAsync(bool startup, IReadOnlyList<string> domains, CancellationToken cancellationToken)
+    public async Task EnsureOnDemandAsync(string serverName, CancellationToken cancellationToken)
     {
-        var key = issuer.CertificateKey(domains);
-        byte[]? pfx;
+        if (_policy is null || !_running)
+            return;
+
+        var domain = serverName.ToLowerInvariant();
+        if (!_managed.TryGetValue(domain, out var managed))
+        {
+            if (domain.StartsWith("*.", StringComparison.Ordinal) || !AcmeOptionsValidator.IsValidDomain(domain)
+                || !await IsAllowedOnDemandAsync(domain, cancellationToken).ConfigureAwait(false))
+                return;
+
+            lock (_gate)
+            {
+                if (!_managed.TryGetValue(domain, out managed))
+                {
+                    managed = new ManagedCertificate(domain, () => [domain], onDemand: true, this);
+                    _managed[domain] = managed;
+                    managed.Start(_stopping);
+                    Log.OnDemandStarted(logger, domain);
+                }
+            }
+        }
+
+        await managed.WaitForCertificateAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>Asks the on-demand policy. A policy that throws allows nothing.</summary>
+    internal async ValueTask<bool> IsAllowedOnDemandAsync(string domain, CancellationToken cancellationToken)
+    {
+        if (_policy is null)
+            return false;
         try
         {
-            pfx = await store.ReadAsync(key, cancellationToken).ConfigureAwait(false);
-        }
-        catch (Exception e) when (startup && e is not OperationCanceledException)
-        {
-            // Not "no certificate": ordering because the store had a hiccup would spend the CA's duplicate-certificate
-            // limit. After startup, the error fails the check, which retries with backoff.
-            Log.StoreUnreadable(logger, e);
+            if (await _policy.IsAllowedAsync(domain, cancellationToken).ConfigureAwait(false))
+                return true;
+            Log.OnDemandRefused(logger, domain);
             return false;
         }
-
-        if (pfx is null && startup && Options.ImportLettuceEncryptFrom is not null)
-            pfx = await ImportLettuceEncryptAsync(domains, key).ConfigureAwait(false);
-
-        if (pfx is null)
+        catch (Exception e) when (e is not OperationCanceledException)
         {
-            if (startup)
-                Log.NoStoredCertificate(logger);
+            Log.OnDemandPolicyFailed(logger, domain, e);
             return false;
         }
-
-        CertificateBundle certificate;
-        try
-        {
-            certificate = CertificateFactory.FromPfx(pfx);
-        }
-        catch (Exception e)
-        {
-            Log.StoredCertificateUnreadable(logger, e); // corrupt: replaced by the next order
-            return false;
-        }
-
-        var current = selector.Current;
-        var ignored = !certificate.Covers(domains) ? "it covers other domains"
-            : certificate.NotAfter <= time.GetUtcNow() ? "it has expired"
-            : null;
-
-        // NotBefore, not NotAfter: a newer certificate can expire sooner, after a switch to a shorter profile.
-        if (ignored is null && (current.IsFallback || !current.Covers(domains) || certificate.NotBefore > current.NotBefore))
-        {
-            selector.Use(certificate);
-            Log.LoadedCertificate(logger, string.Join(", ", certificate.DnsNames), certificate.NotAfter);
-            return true;
-        }
-
-        if (startup && ignored is not null)
-            Log.StoredCertificateIgnored(logger, ignored);
-        certificate.Dispose();
-        return false;
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -181,209 +193,24 @@ internal sealed class AcmeRenewalService(
         if (!await WaitForApplicationStartedAsync(stoppingToken).ConfigureAwait(false))
             return;
 
-        var failures = 0;
-        try
+        lock (_gate)
         {
-            while (!stoppingToken.IsCancellationRequested)
-            {
-                TimeSpan wait;
-                try
-                {
-                    wait = await CheckAsync(stoppingToken).ConfigureAwait(false);
-                    failures = 0;
-                }
-                catch (Exception e) when (!stoppingToken.IsCancellationRequested)
-                {
-                    SettleRenewNow(e);
-                    failures++;
-                    wait = RenewalPlanner.GetRetryDelay(failures, (e as AcmeException)?.RetryAfter);
-                    Log.RenewalFailed(logger, e, failures, wait);
-                }
-
-                await SleepAsync(wait, stoppingToken).ConfigureAwait(false);
-            }
+            _stopping = stoppingToken;
+            _running = true;
+            foreach (var managed in _managed.Values)
+                managed.Start(stoppingToken);
         }
-        finally
-        {
-            await ReleaseLockAsync().ConfigureAwait(false);
-        }
-    }
-
-    /// <summary>Issues or renews if due. Returns how long to wait before the next check.</summary>
-    internal async Task<TimeSpan> CheckAsync(CancellationToken cancellationToken)
-    {
-        await TrySaveAsync().ConfigureAwait(false);
-        var domains = liveDomains.Current;
-        await LoadStoredAsync(startup: false, domains, cancellationToken).ConfigureAwait(false);
-        SettleRenewNow(null); // another instance may have replaced it
-
-        var current = selector.Current;
-        string? replaces = null;
-        var renewNow = _replaceNow == current.Leaf.Thumbprint;
-
-        if (!current.IsFallback && current.Covers(domains))
-            replaces = CertificateFactory.GetRenewalId(current.Leaf);
-
-        if (replaces is not null && !renewNow)
-        {
-            var (window, retryAfter) = await GetRenewalWindowAsync(replaces, cancellationToken).ConfigureAwait(false);
-
-            var now = time.GetUtcNow();
-            var renewAt = RenewalPlanner.GetRenewalTime(current.NotBefore, current.NotAfter, window, Options.RenewBefore, _windowPosition);
-            if (renewAt > now)
-            {
-                var wait = RenewalPlanner.GetWaitTime(now, renewAt, retryAfter);
-                Log.RenewalScheduled(logger, renewAt, wait);
-                if (_unsaved is not null)
-                    return wait < UnsavedRetry ? wait : UnsavedRetry; // keep the lock until it's saved
-                await ReleaseLockAsync().ConfigureAwait(false);
-                return wait;
-            }
-        }
-
-        if (_lock is null)
-        {
-            _lock = await renewalLock.TryAcquireAsync(issuer.CertificateKey(domains), cancellationToken).ConfigureAwait(false);
-            if (_lock is null)
-            {
-                Log.RenewalLocked(logger, LockedRetry);
-                return LockedRetry;
-            }
-
-            // The previous holder may have stored a certificate since we looked: check again before ordering.
-            if (await LoadStoredAsync(startup: false, domains, cancellationToken).ConfigureAwait(false))
-                return TimeSpan.Zero;
-        }
-
-        var started = time.GetTimestamp();
-        var lost = (_lock as IAcmeLockHandle)?.Lost ?? CancellationToken.None;
-        using var orderCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, lost);
-        CertificateBundle issued;
-        try
-        {
-            issued = await issuer.IssueAsync(domains, replaces, orderCancellation.Token).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException) when (lost.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
-        {
-            // Another instance may hold the lock now: leave the order to it and pick up what it stores.
-            metrics.RecordIssuance(success: false, time.GetElapsedTime(started));
-            await ReleaseLockAsync().ConfigureAwait(false);
-            return LockedRetry;
-        }
-        catch
-        {
-            metrics.RecordIssuance(success: false, time.GetElapsedTime(started));
-            throw;
-        }
-
-        var duration = time.GetElapsedTime(started);
-        metrics.RecordIssuance(success: true, duration);
-        Log.Issued(logger, string.Join(", ", issued.DnsNames), issued.NotAfter, duration);
-
-        // Save before serving, so a shutdown right after issuance can't lose the certificate and cost another
-        // order (and rate limit) on the next start. A failing store must not keep it from being served, though.
-        _unsaved = issued;
-        _unsavedKey = issuer.CertificateKey(domains);
-        await TrySaveAsync().ConfigureAwait(false);
-
-        selector.Use(issued);
-        _windowPosition = Random.Shared.NextDouble();
-        SettleRenewNow(null);
-
-        // Released before the certificate is stored, the lock would let another instance order one again.
-        if (_unsaved is null)
-            await ReleaseLockAsync().ConfigureAwait(false);
-        return TimeSpan.Zero;
-    }
-
-    private async Task ReleaseLockAsync()
-    {
-        if (Interlocked.Exchange(ref _lock, null) is not { } held)
-            return;
-        try
-        {
-            await held.DisposeAsync().ConfigureAwait(false);
-        }
-        catch (Exception e)
-        {
-            // A lock that expires frees itself; one that doesn't is released when the process exits.
-            Log.LockReleaseFailed(logger, e);
-        }
-    }
-
-    /// <summary>Writes the last issued certificate to the store, if it isn't there yet.</summary>
-    private async Task TrySaveAsync()
-    {
-        if (_unsaved is not { } certificate)
-            return;
 
         try
         {
-            // Not tied to shutdown: abandoning the write when the app stops is exactly what must not happen.
-            // Bounded instead, so a hanging custom store can't block shutdown forever.
-            using var timeout = new CancellationTokenSource(SaveTimeout, time);
-            await store.WriteAsync(_unsavedKey!, CertificateFactory.ToPfx(certificate), timeout.Token)
-                .ConfigureAwait(false);
-            _unsaved = null;
+            await Task.Delay(Timeout.Infinite, stoppingToken).ConfigureAwait(false);
         }
-        catch (Exception e)
+        catch (OperationCanceledException)
         {
-            Log.StoreWriteFailed(logger, e);
-        }
-    }
-
-    /// <summary>
-    /// Copies a certificate LettuceEncrypt obtained for the same domains into the store, so moving over doesn't order
-    /// one. Returns it as PKCS#12, or <see langword="null"/> if there is none.
-    /// </summary>
-    private async Task<byte[]?> ImportLettuceEncryptAsync(IReadOnlyList<string> domains, string key)
-    {
-        var from = LettuceEncryptImport.ResolveRoot(Options.ImportLettuceEncryptFrom!);
-        byte[]? pfx;
-        try
-        {
-            pfx = LettuceEncryptImport.FindCertificate(from, Options.LettuceEncryptPfxPassword, domains, time.GetUtcNow());
-            if (pfx is null)
-                return null;
-        }
-        catch (Exception e)
-        {
-            Log.LettuceEncryptImportFailed(logger, "certificate", from, e);
-            return null;
         }
 
-        // Serve it even if it can't be saved: the next start imports it again.
-        try
-        {
-            using var timeout = new CancellationTokenSource(SaveTimeout, time);
-            await store.WriteAsync(key, pfx, timeout.Token).ConfigureAwait(false);
-        }
-        catch (Exception e)
-        {
-            Log.StoreWriteFailed(logger, e);
-        }
-        Log.LettuceEncryptImported(logger, "certificate", from);
-        return pfx;
-    }
-
-    private async Task<(RenewalWindow? Window, TimeSpan? RetryAfter)> GetRenewalWindowAsync(
-        string? certificateId, CancellationToken cancellationToken)
-    {
-        if (Options.RenewBefore is not null || certificateId is null)
-            return (null, null);
-
-        try
-        {
-            var client = await issuer.GetClientAsync(cancellationToken).ConfigureAwait(false);
-            var info = await client.GetRenewalInfoAsync(certificateId, cancellationToken).ConfigureAwait(false);
-            return (info?.Value.SuggestedWindow, info?.RetryAfter);
-        }
-        catch (Exception e) when (e is AcmeException or HttpRequestException)
-        {
-            // ARI is advisory: without it, fall back to renewing at one third of the lifetime.
-            Log.RenewalInfoUnavailable(logger, e.Message);
-            return (null, null);
-        }
+        // Each loop releases its lock as it ends.
+        await Task.WhenAll(_managed.Values.Select(m => m.Stopped)).ConfigureAwait(false);
     }
 
     private async Task<bool> WaitForApplicationStartedAsync(CancellationToken stoppingToken)
@@ -400,18 +227,6 @@ internal sealed class AcmeRenewalService(
         {
             return false;
         }
-    }
-
-    private async Task SleepAsync(TimeSpan wait, CancellationToken stoppingToken)
-    {
-        if (wait <= TimeSpan.Zero)
-            return;
-
-        using var cancel = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
-        var delay = Task.Delay(wait, time, cancel.Token);
-        var wake = _wake.WaitAsync(cancel.Token);
-        await Task.WhenAny(delay, wake).ConfigureAwait(false);
-        await cancel.CancelAsync().ConfigureAwait(false);
     }
 
     public Task StartedAsync(CancellationToken cancellationToken) => Task.CompletedTask;

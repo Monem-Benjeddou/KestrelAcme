@@ -41,11 +41,10 @@ internal sealed class AcmeMetrics
 
         meter.CreateObservableGauge(
             "kestrelacme.certificate.time_to_expiry",
-            () => selector.Current is { IsFallback: false } current
-                ? [new Measurement<double>((current.NotAfter - time.GetUtcNow()).TotalSeconds)]
-                : Array.Empty<Measurement<double>>(),
+            () => selector.All.Where(c => !c.IsFallback).Select(c => new Measurement<double>(
+                (c.NotAfter - time.GetUtcNow()).TotalSeconds, new KeyValuePair<string, object?>("domain", c.DnsNames[0]))),
             unit: "s",
-            description: "Time left before the served certificate expires.");
+            description: "Time left before each served certificate expires, by its first domain.");
     }
 
     public void RecordIssuance(bool success, TimeSpan duration)

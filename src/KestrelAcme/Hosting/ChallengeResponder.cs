@@ -14,7 +14,13 @@ namespace KestrelAcme.Hosting;
 /// when the certificate authority reaches it.
 /// </summary>
 internal sealed class ChallengeResponder(
-    IAcmeStore store, IAcmeLock acmeLock, IOptions<AcmeOptions> options, TimeProvider time, ILogger<ChallengeResponder> logger)
+    IAcmeStore store,
+    IAcmeLock acmeLock,
+    AcmeDomains domains,
+    IEnumerable<IOnDemandCertificatePolicy> onDemandPolicies,
+    IOptions<AcmeOptions> options,
+    TimeProvider time,
+    ILogger<ChallengeResponder> logger)
 {
     public const string AcmeTlsProtocol = "acme-tls/1";
     public const string Http01PathPrefix = "/.well-known/acme-challenge/";
@@ -39,14 +45,12 @@ internal sealed class ChallengeResponder(
     private readonly ConcurrentDictionary<string, string> _http01 = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, CertificateBundle> _tlsAlpn01 = new(StringComparer.OrdinalIgnoreCase);
 
-    private readonly object _gate = new();
-    private volatile Dictionary<string, string> _published = [];
-
-    // Built once per published answer, not per connection: generating a key per connection would let anyone
-    // offering acme-tls/1 burn CPU. Entries are retired when the answer disappears from the published copy.
-    private readonly ConcurrentDictionary<string, CertificateBundle> _sharedTlsAlpn01 = new(StringComparer.Ordinal);
-    private long _refreshedAt;
-    private Task _refreshing = Task.CompletedTask;
+    // One copy of the published answers per domain, created only for domains this app may certify.
+    private readonly ConcurrentDictionary<string, PublishedAnswers> _published = new(StringComparer.Ordinal);
+    private readonly IOnDemandCertificatePolicy? _onDemand = onDemandPolicies.LastOrDefault();
+    private readonly IAcmeStore _store = store;
+    private readonly TimeProvider _time = time;
+    private readonly ILogger _logger = logger;
 
     /// <summary>
     /// Whether answers go through the store. Not with a custom store that has no lock: those instances don't
@@ -72,35 +76,42 @@ internal sealed class ChallengeResponder(
         return domain is not null && _tlsAlpn01.TryGetValue(domain, out certificate!);
     }
 
-    /// <summary>One key per certificate: every instance serving it reads the same one.</summary>
-    public string PublishedKey =>
-        $"challenges/{AcmeCertificateIssuer.StoreName(options.Value.DirectoryUri)}/{AcmeCertificateIssuer.FileName(options.Value.Domains[0])}.txt";
+    /// <summary>One key per domain: every instance that may be asked to validate it reads the same one.</summary>
+    public string PublishedKey(string domain) =>
+        $"challenges/{AcmeCertificateIssuer.StoreName(options.Value.DirectoryUri)}/{AcmeCertificateIssuer.FileName(domain)}.txt";
 
-    /// <summary>Publishes an order's HTTP-01 tokens and TLS-ALPN-01 domains with their key authorizations.</summary>
+    /// <summary>Publishes an order's HTTP-01 tokens and TLS-ALPN-01 domains with their key authorizations, one key per domain.</summary>
     public async Task PublishAsync(IReadOnlyCollection<SharedAnswer> answers, CancellationToken cancellationToken)
     {
-        var text = new StringBuilder();
-        foreach (var answer in answers)
-            text.Append(answer.Type).Append(' ').Append(answer.Id).Append(' ').Append(answer.KeyAuthorization).Append('\n');
-        try
+        foreach (var group in answers.GroupBy(a => a.Domain))
         {
-            await store.WriteAsync(PublishedKey, Encoding.ASCII.GetBytes(text.ToString()), cancellationToken).ConfigureAwait(false);
-        }
-        catch (Exception e) when (e is not OperationCanceledException)
-        {
-            Log.ChallengeShareFailed(logger, e); // this instance still answers from memory
+            var text = new StringBuilder();
+            foreach (var answer in group)
+                text.Append(answer.Type).Append(' ').Append(answer.Id).Append(' ').Append(answer.KeyAuthorization).Append('\n');
+            try
+            {
+                await _store.WriteAsync(PublishedKey(group.Key), Encoding.ASCII.GetBytes(text.ToString()), cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception e) when (e is not OperationCanceledException)
+            {
+                Log.ChallengeShareFailed(_logger, e); // this instance still answers from memory
+            }
         }
     }
 
-    public Task UnpublishAsync() => store.DeleteAsync(PublishedKey, CancellationToken.None);
+    public async Task UnpublishAsync(IEnumerable<string> domainsToRemove)
+    {
+        foreach (var domain in domainsToRemove)
+            await _store.DeleteAsync(PublishedKey(domain), CancellationToken.None).ConfigureAwait(false);
+    }
 
-    /// <summary>The answer for an HTTP-01 token: this instance's, or one another instance published.</summary>
-    public async Task<string?> FindHttp01Async(string token, CancellationToken cancellationToken)
+    /// <summary>The answer for an HTTP-01 token on <paramref name="host"/>: this instance's, or one another instance published.</summary>
+    public async Task<string?> FindHttp01Async(string host, string token, CancellationToken cancellationToken)
     {
         if (TryGetHttp01(token, out var keyAuthorization))
             return keyAuthorization;
-        return Shares && IsToken(token)
-            ? await FindPublishedAsync($"{AcmeChallenge.Http01} {token}", cancellationToken).ConfigureAwait(false)
+        return IsToken(token) && await PublishedForAsync(host, cancellationToken).ConfigureAwait(false) is { } published
+            ? await published.FindAsync($"{AcmeChallenge.Http01} {token}", cancellationToken).ConfigureAwait(false)
             : null;
     }
 
@@ -110,78 +121,119 @@ internal sealed class ChallengeResponder(
     /// </summary>
     public async Task<CertificateBundle?> LoadSharedTlsAlpn01Async(string domain, CancellationToken cancellationToken)
     {
-        if (!Shares || !IsHostName(domain))
+        if (await PublishedForAsync(domain, cancellationToken).ConfigureAwait(false) is not { } published)
             return null;
         domain = domain.ToLowerInvariant();
-        var keyAuthorization = await FindPublishedAsync($"{AcmeChallenge.TlsAlpn01} {domain}", cancellationToken).ConfigureAwait(false);
-        if (keyAuthorization is null)
-            return null;
-
-        var key = $"{domain} {keyAuthorization}";
-        if (_sharedTlsAlpn01.TryGetValue(key, out var existing))
-            return existing;
-        var built = CertificateFactory.CreateTlsAlpnChallenge(domain, keyAuthorization, time.GetUtcNow());
-        if (_sharedTlsAlpn01.TryAdd(key, built))
-            return built;
-        built.Dispose();
-        return _sharedTlsAlpn01[key];
+        var keyAuthorization = await published.FindAsync($"{AcmeChallenge.TlsAlpn01} {domain}", cancellationToken).ConfigureAwait(false);
+        return keyAuthorization is null ? null : published.GetTlsAlpn01Certificate(domain, keyAuthorization);
     }
 
     /// <summary>
-    /// Looks in this instance's copy of the published answers, reading the store again on a miss if the last read
-    /// started at least <see cref="MinRefreshInterval"/> ago. Concurrent misses share one read.
+    /// The published answers for <paramref name="host"/>, if instances share them and the host is one this app may
+    /// certify: anyone can send any Host header or server name, and those must not each become store reads.
     /// </summary>
-    private async Task<string?> FindPublishedAsync(string id, CancellationToken cancellationToken)
+    private async ValueTask<PublishedAnswers?> PublishedForAsync(string host, CancellationToken cancellationToken)
     {
-        if (_published.TryGetValue(id, out var keyAuthorization) && time.GetElapsedTime(_refreshedAt) < MaxAge)
-            return keyAuthorization;
+        if (!Shares || !IsHostName(host))
+            return null;
+        host = host.ToLowerInvariant();
+        if (_published.TryGetValue(host, out var published))
+            return published;
 
-        Task refresh;
-        lock (_gate)
-        {
-            // A completed task, not null, marks "no read running": a read that completes synchronously would otherwise
-            // clear the field before it is set, and block every later read.
-            if (_refreshing.IsCompleted && time.GetElapsedTime(_refreshedAt) >= MinRefreshInterval)
-            {
-                _refreshedAt = time.GetTimestamp();
-                _refreshing = RefreshAsync();
-            }
-            refresh = _refreshing;
-        }
-
-        await refresh.WaitAsync(cancellationToken).ConfigureAwait(false);
-        return _published.GetValueOrDefault(id);
+        var known = domains.Current.Contains(host, StringComparer.Ordinal)
+            || (_onDemand is not null && await IsAllowedAsync(host, cancellationToken).ConfigureAwait(false));
+        return known ? _published.GetOrAdd(host, h => new PublishedAnswers(this, PublishedKey(h))) : null;
     }
 
-    private async Task RefreshAsync()
+    private async ValueTask<bool> IsAllowedAsync(string host, CancellationToken cancellationToken)
     {
         try
         {
-            // Not tied to the request that triggered it: others may be waiting on the same read.
-            using var timeout = new CancellationTokenSource(RefreshTimeout, time);
-            var value = await store.ReadAsync(PublishedKey, timeout.Token).ConfigureAwait(false);
-
-            var published = new Dictionary<string, string>(StringComparer.Ordinal);
-            foreach (var line in Encoding.ASCII.GetString(value ?? []).Split('\n', StringSplitOptions.RemoveEmptyEntries))
-            {
-                var parts = line.Split(' ');
-                if (parts.Length == 3)
-                    published[$"{parts[0]} {parts[1]}"] = parts[2];
-            }
-            _published = published;
-
-            // Answers that are gone take their certificates with them.
-            foreach (var (key, certificate) in _sharedTlsAlpn01)
-            {
-                var space = key.IndexOf(' ');
-                if (!published.TryGetValue($"{AcmeChallenge.TlsAlpn01} {key[..space]}", out var current) || current != key[(space + 1)..])
-                    if (_sharedTlsAlpn01.TryRemove(key, out var removed))
-                        removed.Retire(time);
-            }
+            return await _onDemand!.IsAllowedAsync(host, cancellationToken).ConfigureAwait(false);
         }
-        catch (Exception e)
+        catch (Exception e) when (e is not OperationCanceledException)
         {
-            Log.ChallengeLookupFailed(logger, PublishedKey, e);
+            Log.OnDemandPolicyFailed(_logger, host, e);
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// This instance's copy of one domain's published answers. On a miss, the store is read again if the last read
+    /// started at least <see cref="MinRefreshInterval"/> ago; concurrent misses share one read.
+    /// </summary>
+    private sealed class PublishedAnswers(ChallengeResponder owner, string key)
+    {
+        private readonly object _gate = new();
+        private volatile Dictionary<string, string> _answers = [];
+        private long _refreshedAt;
+
+        // A completed task, not null, marks "no read running": a read that completes synchronously would otherwise
+        // clear the field before it is set, and block every later read.
+        private Task _refreshing = Task.CompletedTask;
+
+        // Built once per published answer, not per connection: generating a key per connection would let anyone
+        // offering acme-tls/1 burn CPU. Entries are retired when the answer disappears from the published copy.
+        private readonly ConcurrentDictionary<string, CertificateBundle> _tlsAlpn01 = new(StringComparer.Ordinal);
+
+        public async Task<string?> FindAsync(string id, CancellationToken cancellationToken)
+        {
+            var time = owner._time;
+            if (_answers.TryGetValue(id, out var keyAuthorization) && time.GetElapsedTime(_refreshedAt) < MaxAge)
+                return keyAuthorization;
+
+            Task refresh;
+            lock (_gate)
+            {
+                if (_refreshing.IsCompleted && time.GetElapsedTime(_refreshedAt) >= MinRefreshInterval)
+                {
+                    _refreshedAt = time.GetTimestamp();
+                    _refreshing = RefreshAsync();
+                }
+                refresh = _refreshing;
+            }
+
+            await refresh.WaitAsync(cancellationToken).ConfigureAwait(false);
+            return _answers.GetValueOrDefault(id);
+        }
+
+        public CertificateBundle GetTlsAlpn01Certificate(string domain, string keyAuthorization)
+        {
+            if (_tlsAlpn01.TryGetValue(keyAuthorization, out var existing))
+                return existing;
+            var built = CertificateFactory.CreateTlsAlpnChallenge(domain, keyAuthorization, owner._time.GetUtcNow());
+            if (_tlsAlpn01.TryAdd(keyAuthorization, built))
+                return built;
+            built.Dispose();
+            return _tlsAlpn01[keyAuthorization];
+        }
+
+        private async Task RefreshAsync()
+        {
+            try
+            {
+                // Not tied to the request that triggered it: others may be waiting on the same read.
+                using var timeout = new CancellationTokenSource(RefreshTimeout, owner._time);
+                var value = await owner._store.ReadAsync(key, timeout.Token).ConfigureAwait(false);
+
+                var answers = new Dictionary<string, string>(StringComparer.Ordinal);
+                foreach (var line in Encoding.ASCII.GetString(value ?? []).Split('\n', StringSplitOptions.RemoveEmptyEntries))
+                {
+                    var parts = line.Split(' ');
+                    if (parts.Length == 3)
+                        answers[$"{parts[0]} {parts[1]}"] = parts[2];
+                }
+                _answers = answers;
+
+                // Answers that are gone take their certificates with them.
+                foreach (var (keyAuthorization, _) in _tlsAlpn01)
+                    if (!answers.ContainsValue(keyAuthorization) && _tlsAlpn01.TryRemove(keyAuthorization, out var removed))
+                        removed.Retire(owner._time);
+            }
+            catch (Exception e)
+            {
+                Log.ChallengeLookupFailed(owner._logger, key, e);
+            }
         }
     }
 
@@ -195,5 +247,8 @@ internal sealed class ChallengeResponder(
         && name.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '.');
 }
 
-/// <summary>An answer another instance may have to give: an HTTP-01 token or a TLS-ALPN-01 domain, and its key authorization.</summary>
-internal sealed record SharedAnswer(string Type, string Id, string KeyAuthorization);
+/// <summary>
+/// An answer another instance may have to give for <paramref name="Domain"/>: an HTTP-01 token or a TLS-ALPN-01 domain
+/// (<paramref name="Id"/>), and its key authorization.
+/// </summary>
+internal sealed record SharedAnswer(string Type, string Domain, string Id, string KeyAuthorization);

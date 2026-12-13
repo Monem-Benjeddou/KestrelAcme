@@ -4,7 +4,7 @@
 
 | I want to… | Read |
 |---|---|
-| See every option, renew or revoke now, react to a new certificate, add domains without a restart, use HTTP/3, go through a proxy | [Configuration](configuration.md) |
+| See every option, get a certificate per domain or on demand for customer domains, renew or revoke now, react to a new certificate, add domains without a restart, use HTTP/3, go through a proxy | [Configuration](configuration.md) |
 | Get a wildcard certificate, or a certificate for a server the internet can't reach | [Wildcards and DNS-01](dns-01.md) |
 | Run in a container, keep certificates in Key Vault or a database, or run several replicas or Kubernetes | [Storage and several instances](storage-and-scaling.md) |
 | Alert before a certificate expires | [Monitoring](monitoring.md) |

@@ -4,7 +4,7 @@ using Microsoft.Extensions.Diagnostics.HealthChecks;
 namespace KestrelAcme.Diagnostics;
 
 /// <summary>
-/// Healthy while a CA-issued certificate has more than <see cref="ExpiryWarning"/> left; degraded while the
+/// Healthy while every CA-issued certificate has more than <see cref="ExpiryWarning"/> left; degraded while the
 /// placeholder is served or expiry is close; unhealthy once it has expired.
 /// </summary>
 internal sealed class AcmeHealthCheck(CertificateSelector selector, TimeProvider time) : IHealthCheck
@@ -13,8 +13,9 @@ internal sealed class AcmeHealthCheck(CertificateSelector selector, TimeProvider
 
     public Task<HealthCheckResult> CheckHealthAsync(HealthCheckContext context, CancellationToken cancellationToken = default)
     {
-        var certificate = selector.Current;
-        if (certificate.IsFallback)
+        // The certificate closest to expiry speaks for all of them.
+        var certificate = selector.All.Where(c => !c.IsFallback).MinBy(c => c.NotAfter);
+        if (certificate is null)
             return Task.FromResult(HealthCheckResult.Degraded("No certificate has been issued yet; serving a self-signed placeholder."));
 
         var left = certificate.NotAfter - time.GetUtcNow();
@@ -22,6 +23,7 @@ internal sealed class AcmeHealthCheck(CertificateSelector selector, TimeProvider
         {
             ["domains"] = string.Join(", ", certificate.DnsNames),
             ["notAfter"] = certificate.NotAfter,
+            ["certificates"] = selector.All.Count(),
         };
 
         var result = left <= TimeSpan.Zero
