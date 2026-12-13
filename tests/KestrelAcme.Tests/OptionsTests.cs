@@ -39,10 +39,10 @@ public class OptionsTests
         var options = Valid();
         options.Domains.Add("*.example.com");
 
-        Assert.True(new AcmeOptionsValidator([new NoDns()], []).Validate(null, options).Succeeded);
+        Assert.True(new AcmeOptionsValidator(hasDnsProvider: true, hasOnDemandPolicy: false).Validate(null, options).Succeeded);
 
         options.Challenges = AcmeChallengeTypes.Http01 | AcmeChallengeTypes.TlsAlpn01;
-        Assert.True(new AcmeOptionsValidator([new NoDns()], []).Validate(null, options).Failed);
+        Assert.True(new AcmeOptionsValidator(hasDnsProvider: true, hasOnDemandPolicy: false).Validate(null, options).Failed);
     }
 
     [Fact]

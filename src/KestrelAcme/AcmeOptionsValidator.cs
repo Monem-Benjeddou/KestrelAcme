@@ -1,21 +1,28 @@
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 
 namespace KestrelAcme;
 
-internal sealed class AcmeOptionsValidator(
-    IEnumerable<IDnsChallengeProvider> dnsProviders, IEnumerable<IOnDemandCertificatePolicy> onDemand) : IValidateOptions<AcmeOptions>
+internal sealed class AcmeOptionsValidator(bool hasDnsProvider, bool hasOnDemandPolicy) : IValidateOptions<AcmeOptions>
 {
     public AcmeOptionsValidator()
-        : this([], [])
+        : this(false, false)
+    {
+    }
+
+    // Asks whether they are registered without building them: options are validated while the app is built, and a
+    // policy depending on AcmeCertificates would wait on these very options forever.
+    public AcmeOptionsValidator(IServiceProviderIsService services)
+        : this(services.IsService(typeof(IDnsChallengeProvider)), services.IsService(typeof(IOnDemandCertificatePolicy)))
     {
     }
 
     public ValidateOptionsResult Validate(string? name, AcmeOptions options)
     {
-        var canUseDns = options.Challenges.HasFlag(AcmeChallengeTypes.Dns01) && dnsProviders.Any();
+        var canUseDns = options.Challenges.HasFlag(AcmeChallengeTypes.Dns01) && hasDnsProvider;
         var errors = new List<string>();
 
-        if (options.Domains.Count == 0 && !onDemand.Any())
+        if (options.Domains.Count == 0 && !hasOnDemandPolicy)
             errors.Add("At least one domain is required (AcmeOptions.Domains), unless an IOnDemandCertificatePolicy is registered.");
 
         foreach (var domain in options.Domains)
