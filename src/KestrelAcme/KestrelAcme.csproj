@@ -8,8 +8,8 @@
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
 
     <PackageId>KestrelAcme</PackageId>
-    <Description>Automatic HTTPS for ASP.NET Core: issues and renews Let's Encrypt (ACME) certificates for Kestrel, in-process. HTTP-01, TLS-ALPN-01 and DNS-01 challenges (wildcard certificates), ARI renewal windows and certificate swaps without restart. Windows, Linux and macOS.</Description>
-    <PackageTags>acme;letsencrypt;https;tls;ssl;certificate;wildcard;dns-01;kestrel;aspnetcore</PackageTags>
+    <Description>Automatic HTTPS for ASP.NET Core: issues and renews Let's Encrypt (ACME) certificates for Kestrel, in-process. HTTP-01, TLS-ALPN-01 and DNS-01 challenges (wildcard certificates), a certificate per domain or on-demand TLS for customer domains, ARI renewal and certificate swaps without restart. A maintained replacement for LettuceEncrypt that imports its certificates. Windows, Linux and macOS.</Description>
+    <PackageTags>acme;letsencrypt;lets-encrypt;lettuceencrypt;https;tls;ssl;certificate;wildcard;dns-01;on-demand-tls;custom-domains;kestrel;aspnetcore</PackageTags>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <IncludeSymbols>true</IncludeSymbols>
     <SymbolPackageFormat>snupkg</SymbolPackageFormat>
