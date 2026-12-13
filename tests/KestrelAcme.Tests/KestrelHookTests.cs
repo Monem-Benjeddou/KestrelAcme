@@ -27,7 +27,7 @@ public sealed class KestrelHookTests : IDisposable
         options.Value.Domains.Add("example.com");
         _store = new FileSystemAcmeStore(_root);
         _selector = new CertificateSelector(options, TimeProvider.System);
-        _challenges = new ChallengeResponder(_store, new FileSystemAcmeLock(_store), new AcmeDomains(options), [], options, TimeProvider.System, NullLogger<ChallengeResponder>.Instance);
+        _challenges = new ChallengeResponder(_store, new FileSystemAcmeLock(_store), new AcmeDomains(options), new ServiceCollection().BuildServiceProvider(), options, TimeProvider.System, NullLogger<ChallengeResponder>.Instance);
         _setup = new KestrelOptionsSetup(_selector, _challenges, new ServiceCollection().BuildServiceProvider(), NullLogger<KestrelOptionsSetup>.Instance);
     }
 
@@ -198,7 +198,7 @@ public sealed class KestrelHookTests : IDisposable
         var reads = new CountingStore(_store);
         var options = Options.Create(new AcmeOptions());
         options.Value.Domains.Add("example.com");
-        var challenges = new ChallengeResponder(reads, new FileSystemAcmeLock(_store), new AcmeDomains(options), [], options, TimeProvider.System, NullLogger<ChallengeResponder>.Instance);
+        var challenges = new ChallengeResponder(reads, new FileSystemAcmeLock(_store), new AcmeDomains(options), new ServiceCollection().BuildServiceProvider(), options, TimeProvider.System, NullLogger<ChallengeResponder>.Instance);
 
         // A flood of requests for tokens nobody published.
         var flood = Enumerable.Range(0, 500).Select(i => challenges.FindHttp01Async("example.com", $"made-up-token-{i:D10}-xxxxxxxx", default));
@@ -218,7 +218,7 @@ public sealed class KestrelHookTests : IDisposable
         var reads = new CountingStore(_store);
         var options = Options.Create(new AcmeOptions());
         options.Value.Domains.Add("example.com");
-        var challenges = new ChallengeResponder(reads, new FileSystemAcmeLock(_store), new AcmeDomains(options), [], options,
+        var challenges = new ChallengeResponder(reads, new FileSystemAcmeLock(_store), new AcmeDomains(options), new ServiceCollection().BuildServiceProvider(), options,
             TimeProvider.System, NullLogger<ChallengeResponder>.Instance);
 
         // Anyone can send any Host header or server name: each must not become a store read.
@@ -235,7 +235,7 @@ public sealed class KestrelHookTests : IDisposable
         var options = Options.Create(new AcmeOptions());
         options.Value.Domains.Add("example.com");
         var challenges = new ChallengeResponder(reads, new UncoordinatedAcmeLock(reads, NullLogger<UncoordinatedAcmeLock>.Instance),
-            new AcmeDomains(options), [], options, TimeProvider.System, NullLogger<ChallengeResponder>.Instance);
+            new AcmeDomains(options), new ServiceCollection().BuildServiceProvider(), options, TimeProvider.System, NullLogger<ChallengeResponder>.Instance);
 
         Assert.False(challenges.Shares);
         Assert.Null(await challenges.FindHttp01Async("example.com", SharedToken, default));
