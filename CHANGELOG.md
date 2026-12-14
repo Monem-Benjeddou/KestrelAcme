@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.4.0]
+
+- **IP address certificates** (RFC 8738). Put an IPv4 or IPv6 address in `Domains`; it is validated with HTTP-01
+  or TLS-ALPN-01 and served to clients that connect by address. Let's Encrypt issues these only with
+  `Profile = "shortlived"`.
+- **KestrelAcme.Yarp**, a new package. `AddReverseProxy().AddKestrelAcmeCertificates()` gets a certificate on
+  demand for every host a YARP route matches, and refuses any other name.
+- At most four orders run at a time, so on-demand TLS or many domains stay within the CA's rate limits.
+- **Fix:** a renewal the CA refused for any reason other than a rate limit is placed again without `replaces`,
+  instead of failing until the next check.
+
 ## [0.3.0]
 
 For people moving from LettuceEncrypt:
