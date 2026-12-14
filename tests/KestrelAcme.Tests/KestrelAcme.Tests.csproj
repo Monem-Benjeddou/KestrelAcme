@@ -20,6 +20,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\KestrelAcme\KestrelAcme.csproj" />
+    <ProjectReference Include="..\..\src\KestrelAcme.Yarp\KestrelAcme.Yarp.csproj" />
   </ItemGroup>
 
 </Project>

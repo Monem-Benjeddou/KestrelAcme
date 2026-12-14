@@ -118,6 +118,27 @@ sees its private address instead, and a handshake nothing matches gets the first
 address first. Six-day certificates are
 renewed when the CA says, through ARI, about every three days. Addresses can't be ordered on demand.
 
+## Behind YARP
+
+With [YARP](https://github.com/dotnet/yarp) in the same app, the `KestrelAcme.Yarp` package gets a certificate for
+every host your routes match. It is on-demand TLS with a policy that allows exactly those hosts, so a route added at
+run time is covered on its first visit, and a removed one stops being renewed:
+
+```csharp
+builder.Services.AddKestrelAcme(o =>
+{
+    o.Email = "ops@example.com";
+    o.AcceptTermsOfService = true;
+});
+builder.Services.AddReverseProxy()
+    .LoadFromConfig(builder.Configuration.GetSection("ReverseProxy"))
+    .AddKestrelAcmeCertificates();
+```
+
+Wildcard route hosts such as `*.example.com` are left out, since anyone could make up names under them that each cost
+an order: put a wildcard certificate (DNS-01) for them in `Domains`. To combine with a policy of your own, call
+`YarpRouteHostPolicy` from it; the last policy registered is the one used.
+
 ## Adding domains without a restart
 
 `Domains` follows configuration reloads: edit `appsettings.json` (or any configuration source that reloads) and the
