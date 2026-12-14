@@ -163,11 +163,12 @@ internal sealed class AcmeCertificateIssuer(
         {
             order = await client.NewOrderAsync(domains, Options.Profile, replaces, cancellationToken).ConfigureAwait(false);
         }
-        catch (AcmeException e) when (replaces is not null && e.ProblemType is AcmeProblem.AlreadyReplaced or AcmeProblem.Unauthorized)
+        catch (AcmeException e) when (replaces is not null && e.ProblemType is not AcmeProblem.RateLimited)
         {
-            // "replaces" is only a hint, which the CA refuses for a certificate already renewed elsewhere (alreadyReplaced)
-            // or issued to another account (unauthorized: one imported from LettuceEncrypt, or after the account key was
-            // lost). Without it, the order is an ordinary one. A real account problem fails again here.
+            // "replaces" is only a hint, which the CA refuses for a certificate already renewed elsewhere (alreadyReplaced),
+            // issued to another account (unauthorized: one imported from LettuceEncrypt, or after the account key was
+            // lost), or one it can't find. Without it, the order is an ordinary one (RFC 9773 §5); a real problem fails
+            // again here. Not after a rate limit: the hint is what exempts a renewal from most of them.
             Log.ReplacesRefused(logger, e.Message);
             order = await client.NewOrderAsync(domains, Options.Profile, null, cancellationToken).ConfigureAwait(false);
         }
