@@ -60,7 +60,7 @@ jobs:
           dotnet-version: |
             8.0.x
             10.0.x
-      - run: dotnet pack src/KestrelAcme -c Release -o artifacts
+      - run: dotnet pack src/KestrelAcme -c Release -o artifacts && dotnet pack src/KestrelAcme.Yarp -c Release -o artifacts
       - uses: actions/upload-artifact@v7
         with:
           name: nupkg
