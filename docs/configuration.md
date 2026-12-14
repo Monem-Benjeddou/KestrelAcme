@@ -6,7 +6,7 @@
 
 | Option | Default | |
 |---|---|---|
-| `Domains` | (required) | Names on the certificate. The first is the subject. Optional with [on-demand TLS](#on-demand-tls). |
+| `Domains` | (required) | Names on the certificate, or [IP addresses](#ip-address-certificates). The first name is the subject. Optional with [on-demand TLS](#on-demand-tls). |
 | `CertificatePerDomain` | `false` | A certificate for each domain instead of one for all; the handshake's server name picks it. See [several certificates](#several-certificates). |
 | `AcceptTermsOfService` | `false` | Must be `true`. |
 | `Email` | none | For expiry notices from the CA. |
@@ -62,7 +62,8 @@ builder.Services.AddKestrelAcme(o =>
 
 Use it when the domains belong to different customers (one certificate would list them all to anyone who looks), or
 so one domain failing validation doesn't hold up the others. A handshake for a name no certificate covers, or with no
-name, gets the first domain's certificate. Moving to it orders a new certificate for each domain.
+name, gets the first domain's certificate. Moving to it orders a new certificate for each domain, four at a time,
+as with every order, to stay within the CA's rate limits.
 
 With several certificates, `AcmeCertificates.Current` is the first domain's; `Get(domain)`, `RenewAsync(domain)` and
 `RevokeAsync(domain, reason)` work on the one for a given name.
@@ -95,6 +96,27 @@ asked again before each renewal; a name it no longer allows stops being renewed 
 demand are kept in the store, loaded on their name's first handshake after a restart, and renewed from then on. A name
 whose order failed gets the default certificate until a retry succeeds, without making handshakes wait. Wildcard
 names can't be ordered on demand. `Domains` is optional here; configured ones work as usual.
+
+## IP address certificates
+
+A certificate for an address instead of a name, for a server reached as `https://203.0.113.7/` (RFC 8738). Put the
+address in `Domains`, alone or beside names. On Let's Encrypt they need the six-day `shortlived` profile:
+
+```csharp
+builder.Services.AddKestrelAcme(o =>
+{
+    o.Domains.Add("203.0.113.7");
+    o.Profile = "shortlived";
+    // ...
+});
+```
+
+The CA connects to the address itself, so it validates with HTTP-01 on port 80 or TLS-ALPN-01 on port 443, never
+DNS-01. Clients send no server name when they connect to an address; the certificate for the address the connection
+arrived on is served, so with `CertificatePerDomain` an address and a name each get their own. Behind NAT the server
+sees its private address instead, and a handshake nothing matches gets the first domain's certificate: put the
+address first. Six-day certificates are
+renewed when the CA says, through ARI, about every three days. Addresses can't be ordered on demand.
 
 ## Behind YARP
 

@@ -1,3 +1,4 @@
+using KestrelAcme.Certificates;
 using System.Net.Security;
 using Microsoft.AspNetCore.Connections;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
@@ -46,7 +47,7 @@ internal sealed class KestrelOptionsSetup(
             || !selector.IsPlaceholder(ssl.ServerCertificateContext?.TargetCertificate ?? ssl.ServerCertificate))
             return;
 
-        UseCertificate(ssl, selector.Select(connection.Features.Get<ClientHello>()?.ServerName).Context);
+        UseCertificate(ssl, Select(connection, connection.Features.Get<ClientHello>()?.ServerName).Context);
     }
 
     /// <summary>For an endpoint that only serves the ACME certificate (<see cref="AcmeListenOptionsExtensions.UseKestrelAcme"/>).</summary>
@@ -54,8 +55,16 @@ internal sealed class KestrelOptionsSetup(
     internal void Serve(ConnectionContext connection, string? serverName, SslServerAuthenticationOptions ssl)
     {
         if (!TryServeChallenge(connection, ssl))
-            UseCertificate(ssl, selector.Select(serverName).Context);
+            UseCertificate(ssl, Select(connection, serverName).Context);
     }
+
+    /// <summary>
+    /// The certificate for the server name; without one (clients send none for an address), the certificate for
+    /// the address the connection came in on, if there is one.
+    /// </summary>
+    private CertificateBundle Select(ConnectionContext connection, string? serverName) =>
+        selector.Select(serverName
+            ?? (connection.LocalEndPoint is System.Net.IPEndPoint local ? IpAddresses.Canonical(local.Address) : null));
 
     private bool TryServeChallenge(ConnectionContext connection, SslServerAuthenticationOptions ssl)
     {

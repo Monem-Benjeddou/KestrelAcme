@@ -133,7 +133,11 @@ internal static class ClientHelloParser
         while (listReader.TryReadByte(out var nameType) && listReader.TryReadVector16(out var name))
         {
             if (nameType == 0) // host_name
-                return Encoding.ASCII.GetString(name).ToLowerInvariant();
+            {
+                // A TLS-ALPN-01 validation of an address names it by its reverse name (RFC 8738 §6).
+                var host = Encoding.ASCII.GetString(name).ToLowerInvariant();
+                return IpAddresses.FromReverseName(host) ?? host;
+            }
         }
         return null;
     }

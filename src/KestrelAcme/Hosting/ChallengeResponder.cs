@@ -3,6 +3,7 @@ using System.Text;
 using KestrelAcme.Certificates;
 using KestrelAcme.Protocol;
 using KestrelAcme.Storage;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
@@ -17,7 +18,7 @@ internal sealed class ChallengeResponder(
     IAcmeStore store,
     IAcmeLock acmeLock,
     AcmeDomains domains,
-    IEnumerable<IOnDemandCertificatePolicy> onDemandPolicies,
+    IServiceProvider services,
     IOptions<AcmeOptions> options,
     TimeProvider time,
     ILogger<ChallengeResponder> logger)
@@ -47,7 +48,9 @@ internal sealed class ChallengeResponder(
 
     // One copy of the published answers per domain, created only for domains this app may certify.
     private readonly ConcurrentDictionary<string, PublishedAnswers> _published = new(StringComparer.Ordinal);
-    private readonly IOnDemandCertificatePolicy? _onDemand = onDemandPolicies.LastOrDefault();
+    // Resolved on first use, not here: Kestrel's options build this class, and a policy depending on anything that
+    // needs the server (YARP's routes, AcmeCertificates) would otherwise wait on those options forever.
+    private readonly Lazy<IOnDemandCertificatePolicy?> _onDemand = new(() => services.GetServices<IOnDemandCertificatePolicy>().LastOrDefault());
     private readonly IAcmeStore _store = store;
     private readonly TimeProvider _time = time;
     private readonly ILogger _logger = logger;
@@ -136,12 +139,12 @@ internal sealed class ChallengeResponder(
     {
         if (!Shares || !IsHostName(host))
             return null;
-        host = host.ToLowerInvariant();
+        host = IpAddresses.TryNormalize(host, out var address) ? address : host.ToLowerInvariant();
         if (_published.TryGetValue(host, out var published))
             return published;
 
         var known = domains.Current.Contains(host, StringComparer.Ordinal)
-            || (_onDemand is not null && await IsAllowedAsync(host, cancellationToken).ConfigureAwait(false));
+            || (_onDemand.Value is not null && await IsAllowedAsync(host, cancellationToken).ConfigureAwait(false));
         return known ? _published.GetOrAdd(host, h => new PublishedAnswers(this, PublishedKey(h))) : null;
     }
 
@@ -149,7 +152,7 @@ internal sealed class ChallengeResponder(
     {
         try
         {
-            return await _onDemand!.IsAllowedAsync(host, cancellationToken).ConfigureAwait(false);
+            return await _onDemand.Value!.IsAllowedAsync(host, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception e) when (e is not OperationCanceledException)
         {
@@ -241,10 +244,11 @@ internal sealed class ChallengeResponder(
     internal static bool IsToken(string token) =>
         token.Length is >= 22 and <= 128 && token.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_');
 
-    /// <summary>An ASCII host name, as sent in SNI. Anything else is never looked up.</summary>
+    /// <summary>An ASCII host name, as sent in SNI, or an IP address. Anything else is never looked up.</summary>
     internal static bool IsHostName(string name) =>
-        name.Length is > 0 and <= 253 && name[0] != '.' && !name.Contains("..", StringComparison.Ordinal)
-        && name.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '.');
+        IpAddresses.Is(name) ||
+        (name.Length is > 0 and <= 253 && name[0] != '.' && !name.Contains("..", StringComparison.Ordinal)
+        && name.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '.'));
 }
 
 /// <summary>

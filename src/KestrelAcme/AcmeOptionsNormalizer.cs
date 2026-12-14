@@ -26,6 +26,8 @@ internal sealed class AcmeOptionsNormalizer : IPostConfigureOptions<AcmeOptions>
     internal static string Normalize(string domain)
     {
         var trimmed = domain.Trim();
+        if (IpAddresses.TryNormalize(trimmed, out var address))
+            return address;
         var wildcard = trimmed.StartsWith("*.", StringComparison.Ordinal);
         try
         {
